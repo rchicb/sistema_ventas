@@ -141,6 +141,10 @@ class SalesRepositoryPort(QueryRepository, Protocol):
         vendedor_id: int = None,
     ) -> Any: ...
 
+    def obtener_resumen_comisiones_vendedor(
+        self, venta_ids: list[int], vendedor_id: int
+    ) -> tuple[float, float]: ...
+
 
 class UserRepositoryPort(QueryRepository, Protocol):
     def buscar_por_usuario(self, username: str) -> Any: ...

@@ -6,7 +6,13 @@ from urllib.parse import urlencode
 from fastapi import APIRouter, Request, Form, Depends, HTTPException
 from fastapi.responses import RedirectResponse, HTMLResponse, JSONResponse
 from fastapi.templating import Jinja2Templates
-from app.services.reporting import procesar_reporte_ventas, ventas_del_dia
+from app.services.reporting import (
+    agrupar_gastos_por_fecha,
+    listar_dias_sin_gastos,
+    procesar_reporte_ventas,
+    procesar_reporte_vendedores,
+    ventas_del_dia,
+)
 from app.repositories.contracts import (
     CatalogRepositoryPort,
     SalesRepositoryPort,
@@ -155,9 +161,44 @@ def dashboard(
             if venta["id"] in ventas_ids_historial
         ]
 
+    total_ventas_historial = len(ventas_procesadas)
+    total_precio_historial = sum(venta["vendido"] for venta in ventas_procesadas)
+    total_utilidad_historial = sum(venta["utilidad"] for venta in ventas_procesadas)
+    vendedor_comision_historial = historial_vendedor_id or vendedor_id
+    total_comision_pagada_historial = 0.0
+    if vendedor_comision_historial is not None:
+        comision_asignada, total_comision_pagada_historial = (
+            venta_repo.obtener_resumen_comisiones_vendedor(
+                [venta["id"] for venta in ventas_procesadas],
+                vendedor_comision_historial,
+            )
+        )
+        total_comision_historial = max(
+            comision_asignada - total_comision_pagada_historial, 0
+        )
+    else:
+        total_comision_historial = sum(
+            venta["comision"] for venta in ventas_procesadas
+        )
+
     if es_admin:
         gastos = venta_repo.obtener_gastos(inicio_periodo, fin_periodo) or []
         total_gastos = sum(float(gasto[4]) for gasto in gastos)
+        gastos_por_fecha = agrupar_gastos_por_fecha(gastos)
+        fechas_reporte = [
+            date.fromisoformat(str(venta[9])[:10]) for venta in raw_ventas
+        ] + [grupo["fecha"] for grupo in gastos_por_fecha]
+        fecha_inicio_gastos = inicio_periodo or (
+            min(fechas_reporte) if fechas_reporte else None
+        )
+        fecha_fin_gastos = (
+            fin_periodo - timedelta(days=1)
+            if fin_periodo is not None
+            else (max(fechas_reporte) if fechas_reporte else None)
+        )
+        dias_sin_gastos = listar_dias_sin_gastos(
+            gastos_por_fecha, fecha_inicio_gastos, fecha_fin_gastos
+        )
         total_utilidad = round(utilidad_antes_gastos - total_gastos, 2)
         vendedores = base_repo.execute_query(
             "SELECT id, name FROM seller WHERE state_id = 1 ORDER BY name",
@@ -173,6 +214,8 @@ def dashboard(
         ) or []
     else:
         gastos = []
+        gastos_por_fecha = []
+        dias_sin_gastos = []
         total_gastos = 0
         total_utilidad = 0
         vendedores = []
@@ -204,9 +247,15 @@ def dashboard(
         ) or []
         if es_admin and vendedor_pago_seleccionado is not None else []
     )
-    reporte_vendedores = venta_repo.obtener_reporte_vendedores(
+    raw_reporte_vendedores = venta_repo.obtener_reporte_vendedores(
         inicio_periodo, fin_periodo, vendedor_id
     ) or []
+    (
+        reporte_vendedores,
+        total_pagado_vendedores,
+        total_pendiente_vendedores,
+        total_comision_vendedores,
+    ) = procesar_reporte_vendedores(raw_reporte_vendedores)
 
     # SOLUCIÓN INGENIERIL: Forzamos el contexto directamente a través del motor Jinja2 subyacente
     # Esto evita que Starlette intente procesar o mutar el diccionario en sus middlewares internos
@@ -219,8 +268,20 @@ def dashboard(
         total_gastos=round(total_gastos, 2),
         total_utilidad=total_utilidad,
         gastos=gastos,
+        gastos_por_fecha=gastos_por_fecha,
+        dias_sin_gastos=dias_sin_gastos,
+        dias_gastos_registrados=len(gastos_por_fecha),
         categorias_gastos=GASTOS_CATEGORIAS,
         reporte_vendedores=reporte_vendedores,
+        total_pagado_vendedores=total_pagado_vendedores,
+        total_pendiente_vendedores=total_pendiente_vendedores,
+        total_comision_vendedores=total_comision_vendedores,
+        total_ventas_historial=total_ventas_historial,
+        total_precio_historial=total_precio_historial,
+        total_comision_historial=total_comision_historial,
+        total_comision_pagada_historial=total_comision_pagada_historial,
+        total_utilidad_historial=total_utilidad_historial,
+        vendedor_comision_historial=vendedor_comision_historial,
         vendedores=vendedores,
         filtro_fecha=fecha or "",
         filtro_mes=mes or "",
