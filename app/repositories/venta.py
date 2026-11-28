@@ -638,17 +638,17 @@ class VentaRepository(BaseRepository):
         query = f"""
             WITH commissions AS (
                 SELECT sc.seller_id, assigned_seller.name AS vendedor,
-                       s.created_at AS fecha,
+                       s.created_at::date AS fecha,
                        SUM(sc.commission) AS comision,
                        COUNT(DISTINCT s.id) AS ventas
                 FROM sales_commissions sc
                 JOIN sales s ON s.id = sc.sale_id
                 JOIN seller assigned_seller ON assigned_seller.id = sc.seller_id
                 {sales_where}
-                GROUP BY sc.seller_id, assigned_seller.name, s.created_at
+                GROUP BY sc.seller_id, assigned_seller.name, s.created_at::date
             ),
             payment_events AS (
-                SELECT sc.seller_id, s.created_at AS fecha_venta,
+                SELECT sc.seller_id, s.created_at::date AS fecha_venta,
                        p.id AS payment_id, p.payment_date,
                        admin.username AS administrador,
                        SUM(sc.commission) AS monto
@@ -661,7 +661,7 @@ class VentaRepository(BaseRepository):
                  AND sc.seller_id = paid_sale.seller_id
                 LEFT JOIN app_users admin ON admin.id = p.admin_user_id
                 {payments_where}
-                GROUP BY sc.seller_id, s.created_at, p.id,
+                GROUP BY sc.seller_id, s.created_at::date, p.id,
                          p.payment_date, admin.username
             ),
             payment_events_with_totals AS (
@@ -725,3 +725,29 @@ class VentaRepository(BaseRepository):
             tuple(sales_params + payment_params + legacy_payment_params),
             fetch=True,
         )
+
+    def obtener_resumen_comisiones_vendedor(self, venta_ids, vendedor_id):
+        if not venta_ids:
+            return 0.0, 0.0
+        resultado = self.execute_query(
+            """
+            SELECT COALESCE(SUM(sc.commission), 0),
+                   COALESCE(
+                       SUM(sc.commission) FILTER (
+                           WHERE EXISTS (
+                               SELECT 1
+                               FROM seller_payment_sales paid_sale
+                               WHERE paid_sale.sale_id = sc.sale_id
+                                 AND paid_sale.seller_id = sc.seller_id
+                           )
+                       ),
+                       0
+                   )
+            FROM sales_commissions sc
+            WHERE sc.seller_id = %s
+              AND sc.sale_id = ANY(%s::int[])
+            """,
+            (vendedor_id, venta_ids),
+            fetch=True,
+        )
+        return tuple(float(valor or 0) for valor in resultado[0])
