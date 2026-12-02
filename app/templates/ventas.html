@@ -5,8 +5,14 @@
 {% block extra_head %}
     <link href="/static/mobile-forms.css" rel="stylesheet">
 {% endblock %}
+{% block body_attributes %}data-existencia-baja="{{ 'true' if existencia_baja else 'false' }}"{% endblock %}
 {% block content %}
     <main class="container mb-5">
+        {% if existencia_baja %}
+        <div class="alert alert-warning" role="alert">
+            Atención: después de esta venta queda un par en existencia para este producto, talla y color.
+        </div>
+        {% endif %}
         <div class="row justify-content-center">
             <div class="col-12 col-lg-8">
                 <div class="card shadow-sm">
@@ -141,6 +147,14 @@
 {% endblock %}
 {% block scripts %}
     <script>
+        if (document.body.dataset.existenciaBaja === "true" && window.Swal) {
+            Swal.fire({
+                icon: "warning",
+                title: "Existencia baja",
+                text: "Queda un par en existencia para este producto, talla y color."
+            });
+        }
+
         const coloresPorProducto = {{ colores_por_producto | tojson }};
         const productoSelect = document.getElementById("producto_select");
         const colorSelect = document.getElementById("color_select");
