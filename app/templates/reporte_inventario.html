@@ -1,0 +1,149 @@
+{% set active_page = "inventario" %}
+{% extends "base.html" %}
+
+{% block title %}Reporte de inventario{% endblock %}
+{% block extra_head %}
+    <link href="/static/mobile-forms.css" rel="stylesheet">
+    <style>
+        .inventory-report-table th,
+        .inventory-report-table td {
+            text-align: center;
+            white-space: nowrap;
+            min-width: 3.2rem;
+        }
+        .inventory-report-table th:first-child,
+        .inventory-report-table td:first-child {
+            text-align: left;
+            min-width: 7rem;
+        }
+        @media print {
+            nav, .report-controls {
+                display: none !important;
+            }
+        }
+    </style>
+{% endblock %}
+{% block content %}
+    <main class="container-fluid mb-5">
+        <div class="card shadow-sm mb-4 report-controls">
+            <div class="card-header bg-white d-flex flex-wrap justify-content-between align-items-center gap-2">
+                <div>
+                    <h5 class="mb-1">Reporte de inventario</h5>
+                    <small class="text-muted">
+                        Existencias organizadas por empresa, código y talla.
+                    </small>
+                </div>
+                <a class="btn btn-outline-secondary" href="/inventario">Volver al inventario</a>
+            </div>
+            <div class="card-body">
+                <form method="GET" action="/inventario/reporte" class="row g-2 align-items-end">
+                    <div class="col-12 col-md-3">
+                        <label for="empresa-reporte" class="form-label">Empresa</label>
+                        <select id="empresa-reporte" name="empresa_id" class="form-select">
+                            <option value="">Todas las empresas</option>
+                            {% for empresa in empresas %}
+                            <option value="{{ empresa[0] }}"
+                                    {% if empresa_id == empresa[0] %}selected{% endif %}>
+                                {{ empresa[1] }}
+                            </option>
+                            {% endfor %}
+                        </select>
+                    </div>
+                    <div class="col-12 col-md-3">
+                        <label for="codigo-reporte" class="form-label">Código</label>
+                        <input id="codigo-reporte" name="codigo" class="form-control"
+                               value="{{ codigo }}" placeholder="Buscar código">
+                    </div>
+                    <div class="col-12 col-md-2">
+                        <label for="existencia-reporte" class="form-label">Existencia exacta</label>
+                        <select id="existencia-reporte" name="cantidad_existencia" class="form-select">
+                            <option value="">Todas</option>
+                            {% for cantidad in range(6) %}
+                            <option value="{{ cantidad }}"
+                                    {% if cantidad_existencia is not none and cantidad_existencia == cantidad %}selected{% endif %}>
+                                {{ cantidad }} par(es)
+                            </option>
+                            {% endfor %}
+                        </select>
+                    </div>
+                    <div class="col-12 col-md-2">
+                        <label for="bodega-reporte" class="form-label">Bodega</label>
+                        <select id="bodega-reporte" name="sucursal_id" class="form-select" required>
+                            {% for bodega in bodegas %}
+                            <option value="{{ bodega[0] }}"
+                                    {% if sucursal_id == bodega[0] %}selected{% endif %}>
+                                {{ bodega[2] }}
+                            </option>
+                            {% endfor %}
+                        </select>
+                    </div>
+                    <div class="col-12 col-md-2 d-grid">
+                        <button type="submit" class="btn btn-primary">Filtrar</button>
+                    </div>
+                </form>
+                <div class="d-flex justify-content-end mt-3">
+                    <a class="btn btn-success" href="{{ pdf_url }}">Descargar PDF</a>
+                </div>
+            </div>
+        </div>
+
+        <div class="d-flex flex-wrap justify-content-between align-items-center mb-3">
+            <h4 class="mb-1">Inventario de {{ bodega_nombre }}</h4>
+            <small class="text-muted">
+                {% if empresa_nombre %}Empresa: {{ empresa_nombre }} · {% endif %}
+                {% if codigo %}Código contiene: {{ codigo }} · {% endif %}
+                {% if cantidad_existencia is not none %}Existencia: {{ cantidad_existencia }} par(es){% endif %}
+            </small>
+        </div>
+
+        {% for seccion in secciones %}
+        <section class="card shadow-sm mb-4">
+            <div class="card-header bg-white">
+                <strong>{{ seccion.empresa }}</strong>
+                <span class="text-muted">
+                    · Rango {{ seccion.rango_nombre }} ({{ seccion.rango }})
+                </span>
+            </div>
+            <div class="card-body p-2">
+                <div class="table-responsive">
+                    <table class="table table-bordered table-sm align-middle inventory-report-table mb-0">
+                        <thead class="table-light">
+                            <tr>
+                                <th>Código</th>
+                                <th>Color</th>
+                                <th>Sin talla</th>
+                                {% for talla in seccion.tallas %}
+                                <th>{{ talla }}</th>
+                                {% endfor %}
+                            </tr>
+                        </thead>
+                        <tbody>
+                            {% for producto in seccion.productos %}
+                            <tr>
+                                <td>{{ producto.codigo }}</td>
+                                <td>{{ producto.color }}</td>
+                                {% for cantidad in producto.cantidades %}
+                                <td>{% if cantidad is not none %}                                    
+                                    {% if cantidad > 1 and cantidad <= 3 %}
+                                    <span class="badge bg-warning text-dark">{{ cantidad }}</span>
+                                    {% elif cantidad <= 1 %}
+                                    <span class="badge bg-danger">{{ cantidad }}</span>
+                                    {% else %}
+                                    <span class="badge bg-success">{{ cantidad }}</span>
+                                    {% endif %}
+                                    {% else %}—{% endif %}</td>
+                                {% endfor %}
+                            </tr>
+                            {% endfor %}
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+        </section>
+        {% else %}
+        <div class="alert alert-info">
+            No se encontraron existencias que coincidan con los filtros seleccionados.
+        </div>
+        {% endfor %}
+    </main>
+{% endblock %}

@@ -4,7 +4,7 @@ from decimal import Decimal
 from urllib.parse import urlencode
 
 from fastapi import APIRouter, Request, Form, Depends, HTTPException
-from fastapi.responses import RedirectResponse, HTMLResponse, JSONResponse
+from fastapi.responses import RedirectResponse, HTMLResponse, JSONResponse, Response
 from fastapi.templating import Jinja2Templates
 from app.services.reporting import (
     agrupar_gastos_por_fecha,
@@ -14,6 +14,10 @@ from app.services.reporting import (
     ventas_del_dia,
 )
 from app.services.inventory import inventory_size_buckets
+from app.services.inventory_report import (
+    construir_matriz_inventario,
+    crear_pdf_reporte_inventario,
+)
 from app.repositories.contracts import (
     CatalogRepositoryPort,
     SalesRepositoryPort,
@@ -735,6 +739,159 @@ def mostrar_inventario(
             usuario=usuario,
             es_admin=True,
         )
+    )
+
+def _entero_filtro_reporte(valor: str, nombre: str) -> int | None:
+    if not valor:
+        return None
+    try:
+        return int(valor)
+    except ValueError:
+        raise HTTPException(
+            status_code=400, detail=f"El filtro de {nombre} no es válido."
+        )
+
+def _cargar_reporte_inventario(
+    base_repo,
+    sucursal_id: int | None,
+    empresa_id: int | None,
+    codigo: str,
+    cantidad_existencia: int | None,
+):
+    bodegas = base_repo.execute_query(
+        """
+        SELECT id, code, description FROM branches
+        WHERE branch_type = 'bodega' AND state_id = 1
+        ORDER BY code
+        """,
+        fetch=True,
+    ) or []
+    if not bodegas:
+        raise HTTPException(
+            status_code=409, detail="No hay bodegas activas para generar el reporte."
+        )
+    bodega_default = next(
+        (bodega[0] for bodega in bodegas if bodega[1] == "MERCADO"),
+        bodegas[0][0],
+    )
+    if sucursal_id is None:
+        sucursal_id = bodega_default
+    elif not any(bodega[0] == sucursal_id for bodega in bodegas):
+        raise HTTPException(status_code=400, detail="La bodega seleccionada no está activa.")
+
+    empresas = base_repo.execute_query(
+        """
+        SELECT id, name FROM companies
+        WHERE state_id = 1
+        ORDER BY name
+        """,
+        fetch=True,
+    ) or []
+    if empresa_id is not None and not any(
+        empresa[0] == empresa_id for empresa in empresas
+    ):
+        raise HTTPException(status_code=400, detail="La empresa seleccionada no está activa.")
+    if cantidad_existencia is not None and cantidad_existencia not in range(6):
+        raise HTTPException(
+            status_code=400, detail="La existencia debe ser un valor entre 0 y 5."
+        )
+
+    codigo = codigo.strip()
+    bodega_nombre = next(
+        bodega[2] for bodega in bodegas if bodega[0] == sucursal_id
+    )
+    empresa_nombre = next(
+        (empresa[1] for empresa in empresas if empresa[0] == empresa_id),
+        "",
+    )
+    secciones = construir_matriz_inventario(
+        base_repo,
+        sucursal_id,
+        empresa_id,
+        codigo,
+        cantidad_existencia,
+    )
+    filtros_pdf = {
+        "sucursal_id": sucursal_id,
+        "empresa_id": empresa_id,
+        "codigo": codigo,
+        "cantidad_existencia": cantidad_existencia,
+    }
+    pdf_url = "/inventario/reporte/pdf?" + urlencode(
+        {
+            nombre: valor
+            for nombre, valor in filtros_pdf.items()
+            if valor not in (None, "")
+        }
+    )
+    return {
+        "bodegas": bodegas,
+        "sucursal_id": sucursal_id,
+        "bodega_nombre": bodega_nombre,
+        "empresas": empresas,
+        "empresa_id": empresa_id,
+        "empresa_nombre": empresa_nombre,
+        "codigo": codigo,
+        "cantidad_existencia": cantidad_existencia,
+        "secciones": secciones,
+        "pdf_url": pdf_url,
+    }
+
+@router.get("/inventario/reporte")
+def mostrar_reporte_inventario(
+    request: Request,
+    sucursal_id: int = None,
+    empresa_id: str = "",
+    codigo: str = "",
+    cantidad_existencia: str = "",
+    base_repo: CatalogRepositoryPort = Depends(get_catalog_repo),
+    usuario=Depends(administrador_actual),
+):
+    contexto = _cargar_reporte_inventario(
+        base_repo,
+        sucursal_id,
+        _entero_filtro_reporte(empresa_id, "empresa"),
+        codigo,
+        _entero_filtro_reporte(cantidad_existencia, "existencia"),
+    )
+    return HTMLResponse(
+        content=templates.env.get_template("reporte_inventario.html").render(
+            request=request,
+            usuario=usuario,
+            es_admin=True,
+            **contexto,
+        )
+    )
+
+@router.get("/inventario/reporte/pdf")
+def descargar_reporte_inventario_pdf(
+    sucursal_id: int = None,
+    empresa_id: str = "",
+    codigo: str = "",
+    cantidad_existencia: str = "",
+    base_repo: CatalogRepositoryPort = Depends(get_catalog_repo),
+    usuario=Depends(administrador_actual),
+):
+    contexto = _cargar_reporte_inventario(
+        base_repo,
+        sucursal_id,
+        _entero_filtro_reporte(empresa_id, "empresa"),
+        codigo,
+        _entero_filtro_reporte(cantidad_existencia, "existencia"),
+    )
+    pdf = crear_pdf_reporte_inventario(
+        contexto["secciones"],
+        contexto["bodega_nombre"],
+        contexto["empresa_nombre"],
+        contexto["codigo"],
+        contexto["cantidad_existencia"],
+    )
+    return Response(
+        content=pdf,
+        media_type="application/pdf",
+        headers={
+            "Content-Disposition": 'attachment; filename="reporte-inventario.pdf"'
+        },
     )
 
 @router.post("/inventario/agregar")
