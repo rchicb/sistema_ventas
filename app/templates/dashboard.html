@@ -58,6 +58,22 @@
             </div>
         </div>
 
+        {% if existencias_bajas %}
+        <div class="alert alert-warning shadow-sm" role="alert">
+            <h5 class="alert-heading">Atención: queda un par en existencia</h5>
+            <ul class="mb-0">
+                {% for item in existencias_bajas %}
+                <li>
+                    {{ item[0] }} · {{ item[1] }} · Talla {{ item[2] }}
+                    {% if item[3] == item[4] %}{{ item[3] }}{% else %}{{ item[3] }}–{{ item[4] }}{% endif %}
+                    · {{ item[5] or "Sin color" }} · Bodega {{ item[7] }}
+                </li>
+                {% endfor %}
+            </ul>
+            {% if es_admin %}<a class="alert-link" href="/inventario">Administrar inventario</a>{% endif %}
+        </div>
+        {% endif %}
+
         {% if es_admin %}
         <div class="row g-3 mb-4">
             <div class="col-12 col-md-3">

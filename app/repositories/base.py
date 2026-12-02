@@ -1,4 +1,7 @@
+from decimal import Decimal
+
 from app.core.database import db_pool
+from app.services.inventory import inventory_size_buckets
 import psycopg2.extras
 
 class BaseRepository:
@@ -17,6 +20,254 @@ class BaseRepository:
 
 
 class CatalogRepository(BaseRepository):
+    @staticmethod
+    def _validar_talla_inventario(
+        cursor,
+        base_price_id: int,
+        branch_id: int,
+        color_id: int,
+        size_start: Decimal,
+        size_end: Decimal,
+    ) -> None:
+        cursor.execute(
+            """
+            SELECT bp.id, s.start_number, s.end_number
+            FROM base_price bp
+            JOIN products p ON p.id = bp.product_id
+            JOIN companies c ON c.id = p.company_id
+            JOIN sizes s ON s.label = bp.size_label
+            WHERE bp.id = %s
+              AND EXISTS (
+                  SELECT 1 FROM branches branch
+                  WHERE branch.id = %s
+                    AND branch.branch_type = 'bodega'
+                    AND branch.state_id = 1
+              )
+              AND bp.state_id = 1 AND p.state_id = 1
+              AND c.state_id = 1 AND s.state_id = 1
+              AND (
+                  (%s IS NULL AND NOT EXISTS (
+                      SELECT 1 FROM product_colors pc
+                      WHERE pc.product_id = p.id
+                  ))
+                  OR EXISTS (
+                      SELECT 1 FROM product_colors pc
+                      WHERE pc.product_id = p.id AND pc.color_id = %s
+                  )
+              )
+            FOR UPDATE OF bp
+            """,
+            (base_price_id, branch_id, color_id, color_id),
+        )
+        producto = cursor.fetchone()
+        if not producto:
+            raise ValueError(
+                "El producto, la talla o el color seleccionado no está activo."
+            )
+        tallas_validas = inventory_size_buckets(producto[1], producto[2])
+        talla_solicitada = (size_start, size_end)
+        if talla_solicitada not in tallas_validas:
+            raise ValueError("La talla seleccionada no corresponde al rango del producto.")
+
+    @staticmethod
+    def _agregar_existencias_a_talla(
+        cursor,
+        base_price_id: int,
+        branch_id: int,
+        color_id: int,
+        size_start: Decimal,
+        size_end: Decimal,
+        cantidad: int,
+    ) -> None:
+        cursor.execute(
+            """
+            SELECT id FROM inventory_stock
+            WHERE base_price_id = %s
+              AND branch_id = %s
+              AND color_id IS NOT DISTINCT FROM %s
+              AND size_start = %s AND size_end = %s
+            FOR UPDATE
+            """,
+            (base_price_id, branch_id, color_id, size_start, size_end),
+        )
+        fila = cursor.fetchone()
+        if fila:
+            cursor.execute(
+                """
+                UPDATE inventory_stock
+                SET quantity = quantity + %s
+                WHERE id = %s
+                """,
+                (cantidad, fila[0]),
+            )
+        else:
+            cursor.execute(
+                """
+                INSERT INTO inventory_stock (
+                    base_price_id, branch_id, color_id,
+                    size_start, size_end, quantity
+                )
+                VALUES (%s, %s, %s, %s, %s, %s)
+                """,
+                (
+                    base_price_id, branch_id, color_id,
+                    size_start, size_end, cantidad,
+                ),
+            )
+
+    def agregar_existencias(
+        self,
+        base_price_id: int,
+        branch_id: int,
+        color_id: int,
+        size_start: Decimal,
+        size_end: Decimal,
+        cantidad: int,
+    ) -> int:
+        if cantidad <= 0:
+            raise ValueError("La cantidad de pares debe ser mayor que cero.")
+        conn = db_pool.get_connection()
+        try:
+            with conn.cursor() as cursor:
+                self._validar_talla_inventario(
+                    cursor, base_price_id, branch_id, color_id, size_start, size_end
+                )
+                self._agregar_existencias_a_talla(
+                    cursor, base_price_id, branch_id, color_id,
+                    size_start, size_end, cantidad,
+                )
+                cursor.execute(
+                    """
+                    SELECT quantity FROM inventory_stock
+                    WHERE base_price_id = %s
+                      AND branch_id = %s
+                      AND color_id IS NOT DISTINCT FROM %s
+                      AND size_start = %s AND size_end = %s
+                    """,
+                    (base_price_id, branch_id, color_id, size_start, size_end),
+                )
+                cantidad_actualizada = cursor.fetchone()[0]
+            conn.commit()
+            return cantidad_actualizada
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            db_pool.put_connection(conn)
+
+    def agregar_existencias_masivo(
+        self,
+        product_id: int,
+        size_label: str,
+        branch_id: int,
+        items: list[tuple[int, int | None, Decimal, Decimal, int]],
+    ) -> int:
+        if not items:
+            raise ValueError("Seleccione al menos una talla para actualizar.")
+        if any(cantidad <= 0 for _, _, _, _, cantidad in items):
+            raise ValueError("La cantidad de pares debe ser mayor que cero.")
+        claves = {
+            (base_price_id, color_id, size_start, size_end)
+            for base_price_id, color_id, size_start, size_end, _ in items
+        }
+        if len(claves) != len(items):
+            raise ValueError("No se puede actualizar una talla más de una vez.")
+
+        conn = db_pool.get_connection()
+        try:
+            with conn.cursor() as cursor:
+                for base_price_id, color_id, size_start, size_end, cantidad in items:
+                    cursor.execute(
+                        """
+                        SELECT product_id, size_label
+                        FROM base_price
+                        WHERE id = %s
+                        FOR UPDATE
+                        """,
+                        (base_price_id,),
+                    )
+                    producto = cursor.fetchone()
+                    if not producto or producto != (product_id, size_label):
+                        raise ValueError(
+                            "La talla seleccionada no pertenece al producto y rango elegidos."
+                        )
+                    self._validar_talla_inventario(
+                        cursor, base_price_id, branch_id, color_id,
+                        size_start, size_end,
+                    )
+                    self._agregar_existencias_a_talla(
+                        cursor, base_price_id, branch_id, color_id,
+                        size_start, size_end, cantidad,
+                    )
+            conn.commit()
+            return sum(cantidad for _, _, _, _, cantidad in items)
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            db_pool.put_connection(conn)
+
+    def distribuir_existencias(
+        self,
+        base_price_id: int,
+        branch_id: int,
+        color_id: int,
+        size_start: Decimal,
+        size_end: Decimal,
+        cantidad: int,
+    ) -> int:
+        if cantidad <= 0:
+            raise ValueError("La cantidad de pares debe ser mayor que cero.")
+        conn = db_pool.get_connection()
+        try:
+            with conn.cursor() as cursor:
+                self._validar_talla_inventario(
+                    cursor, base_price_id, branch_id, color_id,
+                    size_start, size_end,
+                )
+                cursor.execute(
+                    """
+                    SELECT id, quantity FROM inventory_stock
+                    WHERE base_price_id = %s
+                      AND branch_id = %s
+                      AND color_id IS NOT DISTINCT FROM %s
+                      AND size_start IS NULL AND size_end IS NULL
+                    FOR UPDATE
+                    """,
+                    (base_price_id, branch_id, color_id),
+                )
+                existencia_sin_talla = cursor.fetchone()
+                if not existencia_sin_talla or existencia_sin_talla[1] < cantidad:
+                    disponible = existencia_sin_talla[1] if existencia_sin_talla else 0
+                    raise ValueError(
+                        f"Solo hay {disponible} pares antiguos sin talla para asignar."
+                    )
+
+                self._agregar_existencias_a_talla(
+                    cursor, base_price_id, branch_id, color_id,
+                    size_start, size_end, cantidad,
+                )
+                cantidad_restante = existencia_sin_talla[1] - cantidad
+                if cantidad_restante:
+                    cursor.execute(
+                        """
+                        UPDATE inventory_stock SET quantity = %s WHERE id = %s
+                        """,
+                        (cantidad_restante, existencia_sin_talla[0]),
+                    )
+                else:
+                    cursor.execute(
+                        "DELETE FROM inventory_stock WHERE id = %s",
+                        (existencia_sin_talla[0],),
+                    )
+            conn.commit()
+            return cantidad_restante
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            db_pool.put_connection(conn)
+
     def guardar_producto_duplicado(
         self,
         company_id: int,
