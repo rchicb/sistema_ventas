@@ -4,6 +4,103 @@ from app.repositories.base import BaseRepository
 from app.core.database import db_pool
 
 class VentaRepository(BaseRepository):
+    @staticmethod
+    def _id_bodega(cursor, code: str = "MERCADO") -> int:
+        cursor.execute(
+            """
+            SELECT id FROM branches
+            WHERE code = %s AND branch_type = 'bodega' AND state_id = 1
+            """,
+            (code,),
+        )
+        bodega = cursor.fetchone()
+        if not bodega:
+            raise ValueError(f"No se encontró la bodega activa {code}.")
+        return bodega[0]
+
+    @classmethod
+    def _bodega_de_venta(cls, cursor, sucursal_venta_id: int) -> int:
+        cursor.execute(
+            "SELECT id, branch_type FROM branches WHERE id = %s",
+            (sucursal_venta_id,),
+        )
+        sucursal = cursor.fetchone()
+        if sucursal and sucursal[1] == "bodega":
+            return sucursal[0]
+        return cls._id_bodega(cursor)
+
+    @staticmethod
+    def _id_existencia_talla(
+        cursor, branch_id: int, base_price_id: int, color_id: int, number_sold
+    ):
+        cursor.execute(
+            """
+            SELECT id FROM inventory_stock
+            WHERE branch_id = %s AND base_price_id = %s
+              AND color_id IS NOT DISTINCT FROM %s
+              AND size_start <= %s AND size_end >= %s
+            """,
+            (branch_id, base_price_id, color_id, number_sold, number_sold),
+        )
+        fila = cursor.fetchone()
+        return fila[0] if fila else None
+
+    @classmethod
+    def _descontar_existencia(
+        cls, cursor, branch_id: int, base_price_id: int, color_id: int,
+        number_sold,
+    ) -> tuple[int, bool]:
+        existencia_id = cls._id_existencia_talla(
+            cursor, branch_id, base_price_id, color_id, number_sold
+        )
+        if existencia_id is None:
+            return 0, False
+        cursor.execute(
+            """
+            SELECT quantity FROM inventory_stock WHERE id = %s FOR UPDATE
+            """,
+            (existencia_id,),
+        )
+        existencia = cursor.fetchone()
+        if existencia and existencia[0] > 0:
+            cursor.execute(
+                """
+                UPDATE inventory_stock SET quantity = quantity - 1
+                WHERE id = %s RETURNING quantity
+                """,
+                (existencia_id,),
+            )
+            return cursor.fetchone()[0], True
+        return 0, False
+
+    @classmethod
+    def _devolver_existencia(
+        cls,
+        cursor,
+        branch_id: int,
+        base_price_id: int,
+        color_id: int,
+        number_sold,
+    ) -> None:
+        existencia_id = cls._id_existencia_talla(
+            cursor, branch_id, base_price_id, color_id, number_sold
+        )
+        if existencia_id is None:
+            raise ValueError(
+                "No se encontró el inventario asociado a la venta para devolver el par."
+            )
+        cursor.execute(
+            """
+            UPDATE inventory_stock SET quantity = quantity + 1
+            WHERE id = %s RETURNING quantity
+            """,
+            (existencia_id,),
+        )
+        if not cursor.fetchone():
+            raise ValueError(
+                "No se encontró el inventario asociado a la venta para devolver el par."
+            )
+
     def registrar_venta(
         self,
         vendedor_id: int,
@@ -17,7 +114,7 @@ class VentaRepository(BaseRepository):
         segundo_vendedor_id: int = None,
         segunda_comision: Decimal = Decimal("0"),
         product_description: str = None,
-    ):
+    ) -> int:
         query = """
             INSERT INTO sales (
                 seller_id, branch_id, product_id, color_id, number_sold,
@@ -43,6 +140,7 @@ class VentaRepository(BaseRepository):
             JOIN seller ON seller.id = %s
             WHERE branch.id = %s
                 AND branch.state_id = 1
+                AND branch.branch_type = 'venta'
                 AND bp.state_id = 1
                 AND p.state_id = 1
                 AND size.state_id = 1
@@ -58,11 +156,22 @@ class VentaRepository(BaseRepository):
                         WHERE pc.product_id = p.id AND pc.color_id = %s
                     )
                 )
-                AND (%s = 0 OR %s BETWEEN size.start_number AND size.end_number)
+                AND (
+                    %s = 0
+                    OR %s BETWEEN size.start_number AND size.end_number
+                    OR (
+                        size.start_number = 30 AND size.end_number = 34
+                        AND %s = 35
+                    )
+                )
             RETURNING id
         """
         with db_pool.transaction() as conn:
             with conn.cursor() as cursor:
+                bodega_id = self._id_bodega(cursor)
+                existencia_restante, inventario_descontado = self._descontar_existencia(
+                    cursor, bodega_id, base_price_id, color_id, number_sold
+                )
                 cursor.execute(
                     query,
                     (
@@ -71,6 +180,7 @@ class VentaRepository(BaseRepository):
                         product_description,
                         base_price_id, vendedor_id, sucursal_id,
                         color_id, color_id, number_sold, number_sold,
+                        number_sold,
                     ),
                 )
                 result = cursor.fetchone()
@@ -81,6 +191,12 @@ class VentaRepository(BaseRepository):
                         "rango de talla."
                     )
                 venta_id = result[0]
+                cursor.execute(
+                    """
+                    UPDATE sales SET inventory_deducted = %s WHERE id = %s
+                    """,
+                    (inventario_descontado, venta_id),
+                )
                 cursor.execute(
                     """
                     INSERT INTO sales_commissions (sale_id, seller_id, commission)
@@ -103,6 +219,7 @@ class VentaRepository(BaseRepository):
                         raise ValueError(
                             "El segundo vendedor no existe o está inactivo."
                         )
+        return existencia_restante
 
     def obtener_reporte_ganancias(
         self,
@@ -279,7 +396,10 @@ class VentaRepository(BaseRepository):
                     WHERE paid.sale_id = sale.id
                 )
                 AND seller.id = %s
-                AND (branch.state_id = 1 OR sale.branch_id = branch.id)
+                AND (
+                    (branch.branch_type = 'venta' AND branch.state_id = 1)
+                    OR sale.branch_id = branch.id
+                )
                 AND (bp.state_id = 1 OR sale.base_price_id = bp.id)
                 AND (p.state_id = 1 OR sale.product_id = p.id)
                 AND (size.state_id = 1 OR sale.base_price_id = bp.id)
@@ -299,6 +419,10 @@ class VentaRepository(BaseRepository):
                 AND (
                     %s = 0
                     OR %s BETWEEN size.start_number AND size.end_number
+                    OR (
+                        size.start_number = 30 AND size.end_number = 34
+                        AND %s = 35
+                    )
                 )
             RETURNING sale.id
             """
@@ -306,13 +430,63 @@ class VentaRepository(BaseRepository):
         try:
             with conn.cursor() as cursor:
                 cursor.execute(
+                    """
+                    SELECT branch_id, base_price_id, color_id,
+                           number_sold, inventory_deducted
+                    FROM sales
+                    WHERE id = %s
+                    FOR UPDATE
+                    """,
+                    (venta_id,),
+                )
+                venta_original = cursor.fetchone()
+                if not venta_original:
+                    raise ValueError("No se encontró la venta que desea modificar.")
+
+                (
+                    sucursal_original, base_price_original, color_original,
+                    numero_original, inventario_descontado,
+                ) = venta_original
+                bodega_nueva = self._id_bodega(cursor)
+                bodega_original = (
+                    self._bodega_de_venta(cursor, sucursal_original)
+                    if inventario_descontado else None
+                )
+                existencia_original = (
+                    self._id_existencia_talla(
+                        cursor, bodega_original, base_price_original,
+                        color_original, numero_original,
+                    )
+                    if inventario_descontado else None
+                )
+                existencia_nueva = self._id_existencia_talla(
+                    cursor, bodega_nueva, base_price_id, color_id, numero_vendido
+                )
+                misma_existencia = (
+                    inventario_descontado
+                    and existencia_original is not None
+                    and existencia_original == existencia_nueva
+                )
+                if inventario_descontado and not misma_existencia:
+                    self._devolver_existencia(
+                        cursor, bodega_original, base_price_original,
+                        color_original, numero_original,
+                    )
+                if misma_existencia:
+                    nueva_deduccion = True
+                else:
+                    _, nueva_deduccion = self._descontar_existencia(
+                        cursor, bodega_nueva, base_price_id, color_id, numero_vendido
+                    )
+
+                cursor.execute(
                     query,
                     (
                         color_id, numero_vendido, precio_base, precio_vendido,
                         comision + segunda_comision, fecha, product_description,
                         sucursal_id, base_price_id, venta_id, vendedor_id,
                         color_id, color_id, color_id, numero_vendido,
-                        numero_vendido,
+                        numero_vendido, numero_vendido,
                     ),
                 )
                 if not cursor.fetchone():
@@ -321,6 +495,10 @@ class VentaRepository(BaseRepository):
                         "el vendedor, la sucursal, el producto, el color y el "
                         "rango de talla."
                     )
+                cursor.execute(
+                    "UPDATE sales SET inventory_deducted = %s WHERE id = %s",
+                    (nueva_deduccion, venta_id),
+                )
                 cursor.execute(
                     "DELETE FROM sales_commissions WHERE sale_id = %s",
                     (venta_id,),
@@ -355,28 +533,49 @@ class VentaRepository(BaseRepository):
             db_pool.put_connection(conn)
 
     def eliminar_venta(self, venta_id: int):
-        result = self.execute_query(
-            """
-            DELETE FROM sales
-            WHERE id = %s
-              AND NOT EXISTS (
-                  SELECT 1 FROM seller_payment_sales paid
-                  WHERE paid.sale_id = sales.id
-              )
-            RETURNING id
-            """,
-            (venta_id,),
-            fetch=True,
-        )
-        if result:
-            return result
-        if self.execute_query(
-            "SELECT 1 FROM seller_payment_sales WHERE sale_id = %s LIMIT 1",
-            (venta_id,),
-            fetch=True,
-        ):
-            raise ValueError("No se puede eliminar una venta que ya fue pagada.")
-        return None
+        with db_pool.transaction() as conn:
+            with conn.cursor() as cursor:
+                cursor.execute(
+                    """
+                    SELECT branch_id, base_price_id, color_id,
+                           number_sold, inventory_deducted
+                    FROM sales
+                    WHERE id = %s
+                    FOR UPDATE
+                    """,
+                    (venta_id,),
+                )
+                venta = cursor.fetchone()
+                if not venta:
+                    return None
+
+                cursor.execute(
+                    """
+                    SELECT 1 FROM seller_payment_sales
+                    WHERE sale_id = %s
+                    LIMIT 1
+                    """,
+                    (venta_id,),
+                )
+                if cursor.fetchone():
+                    raise ValueError("No se puede eliminar una venta que ya fue pagada.")
+
+                (
+                    branch_id, base_price_id, color_id,
+                    number_sold, inventario_descontado,
+                ) = venta
+                if inventario_descontado:
+                    bodega_id = self._bodega_de_venta(cursor, branch_id)
+                    self._devolver_existencia(
+                        cursor, bodega_id, base_price_id, color_id, number_sold
+                    )
+
+                cursor.execute(
+                    "DELETE FROM sales WHERE id = %s RETURNING id",
+                    (venta_id,),
+                )
+                result = cursor.fetchone()
+                return result[0] if result else None
 
     def obtener_gastos(self, fecha_inicio=None, fecha_fin=None):
         conditions = []

@@ -1,0 +1,347 @@
+{% set active_page = "inventario" %}
+{% extends "base.html" %}
+
+{% block title %}Inventario{% endblock %}
+{% block extra_head %}
+    <link href="/static/mobile-forms.css" rel="stylesheet">
+{% endblock %}
+{% block content %}
+    <main class="container mb-5">
+        <div class="card shadow-sm mb-4">
+            <div class="card-header bg-white">
+                <h5 class="mb-1">Inventario de pares</h5>
+                <small class="text-muted">
+                    Las existencias se controlan por sucursal, producto, talla y color. Cada venta descuenta un par solo si hay existencia.
+                </small>
+            </div>
+            <div class="card-body">
+                <form method="GET" action="/inventario" class="row g-2 align-items-end">
+                    <div class="col-12 col-md-3">
+                        <label for="busqueda-inventario" class="form-label">Buscar por marca, código o descripción</label>
+                        <input id="busqueda-inventario" type="search" name="busqueda"
+                               value="{{ busqueda }}" class="form-control"
+                               placeholder="Marca, código o descripción" autocomplete="off">
+                        <small id="busqueda-inventario-estado" class="form-text text-muted" aria-live="polite"></small>
+                    </div>
+                    <div class="col-12 col-md-2">
+                        <label for="producto-inventario" class="form-label">Producto</label>
+                        <select id="producto-inventario" name="producto_id" class="form-select">
+                            <option value="">Escriba y seleccione un producto</option>
+                            {% for producto in productos %}
+                            <option value="{{ producto.id }}" data-search="{{ producto.search }}"
+                                    {% if producto_seleccionado == producto.id %}selected{% endif %}>
+                                {{ producto.label }}
+                            </option>
+                            {% endfor %}
+                        </select>
+                    </div>
+                    <div class="col-12 col-md-2">
+                        <label for="rango-filtro" class="form-label">Rango de números</label>
+                        <select id="rango-filtro" name="rango_filtro" class="form-select" disabled>
+                            <option value="">Todos los rangos</option>
+                            {% for rango in rangos_por_producto.get(producto_seleccionado, []) %}
+                            <option value="{{ rango.value }}"
+                                    {% if rango_filtro == rango.value %}selected{% endif %}>
+                                {{ rango.label }}
+                            </option>
+                            {% endfor %}
+                        </select>
+                    </div>
+                    <div class="col-12 col-md-2">
+                        <label for="color-filtro" class="form-label">Color</label>
+                        <select id="color-filtro" name="color_filtro" class="form-select" disabled>
+                            <option value="">Seleccione un producto primero</option>
+                        </select>
+                    </div>
+                    
+                    <div class="col-12 col-md-2">
+                        <label for="sucursal-filtro" class="form-label">Bodega</label>
+                        <select id="sucursal-filtro" name="sucursal_id" class="form-select" required>
+                            {% for sucursal in sucursales %}
+                            <option value="{{ sucursal[0] }}"
+                                    {% if sucursal_seleccionada == sucursal[0] %}selected{% endif %}>
+                                {{ sucursal[2] }}
+                            </option>
+                            {% endfor %}
+                        </select>
+                    </div>
+                    <div class="col-12 col-md-1 d-grid">
+                        <button type="submit" class="btn btn-primary">Filtrar</button>
+                    </div>
+                </form>
+            </div>
+        </div>
+
+        {% if total_sin_talla %}
+        <div class="alert alert-warning" role="alert">
+            Hay {{ total_sin_talla }} par(es) del inventario anterior sin talla asignada en esta sucursal.
+            Distribúyelos en los números correspondientes antes de venderlos.
+        </div>
+        {% endif %}
+
+        {% if producto_seleccionado %}
+        <div class="card shadow-sm">
+            <div class="card-header bg-white">
+                Existencias de bodega {{ sucursal_nombre }}
+            </div>
+            <div class="card-body">
+                {% if rango_filtro %}
+                <form id="inventario-masivo-form" action="/inventario/agregar-masivo" method="POST"
+                      class="d-flex flex-wrap align-items-center justify-content-between gap-2 mb-3">
+                    <input type="hidden" name="busqueda" value="{{ busqueda }}">
+                    <input type="hidden" name="producto_id" value="{{ producto_seleccionado }}">
+                    <input type="hidden" name="color_filtro" value="{{ color_filtro }}">
+                    <input type="hidden" name="rango_filtro" value="{{ rango_filtro }}">
+                    <input type="hidden" name="sucursal_id" value="{{ sucursal_seleccionada }}">
+                    <div>
+                        <strong>Modificación masiva</strong>
+                        <small class="d-block text-muted">
+                            Indica cuánto agregar en cada talla; deja en blanco o en 0 las que no cambian.
+                        </small>
+                    </div>
+                    <div class="d-flex align-items-center gap-2">
+                        <small id="inventario-masivo-estado" class="text-danger" aria-live="polite"></small>
+                        <button type="submit" class="btn btn-warning">
+                            Agregar cantidades al rango
+                        </button>
+                    </div>
+                </form>
+                {% endif %}
+                <div class="table-responsive">
+                    <table class="table table-striped align-middle">
+                        <thead>
+                            <tr>
+                                <th>Marca</th>
+                                <th>Código / descripción</th>
+                                <th>Categoría</th>
+                                <th>Número(s)</th>
+                                <th>Color</th>
+                                <th>Existencia</th>
+                                <th>Agregar pares</th>
+                                {% if rango_filtro %}<th>Agregar en lote</th>{% endif %}
+                            </tr>
+                        </thead>
+                        <tbody>
+                            {% for item in existencias %}
+                            <tr>
+                                <td>{{ item.marca }}</td>
+                                <td>
+                                    {{ item.codigo }}
+                                    {% if item.descripcion %}<small class="d-block text-muted">{{ item.descripcion }}</small>{% endif %}
+                                </td>
+                                <td>{{ item.categoria }}</td>
+                                <td>
+                                    {% if item.size_start == item.size_end %}
+                                    {{ item.size_start }}
+                                    {% else %}
+                                    {{ item.size_start }}–{{ item.size_end }}
+                                    {% endif %}
+                                </td>
+                                <td>{{ item.color or "Sin color" }}</td>
+                                <td>
+                                    {% if item.cantidad == 1 %}
+                                    <span class="badge bg-warning text-dark">1 par · Bajo</span>
+                                    {% elif item.cantidad == 0 %}
+                                    <span class="badge bg-danger">0 pares</span>
+                                    {% else %}
+                                    <span class="badge bg-success">{{ item.cantidad }} pares</span>
+                                    {% endif %}
+                                </td>
+                                <td>
+                                    <form action="/inventario/agregar" method="POST" class="d-flex gap-2 mb-2">
+                                        <input type="hidden" name="base_price_id" value="{{ item.base_price_id }}">
+                                        <input type="hidden" name="sucursal_id" value="{{ item.sucursal_id }}">
+                                        <input type="hidden" name="size_start" value="{{ item.size_start }}">
+                                        <input type="hidden" name="size_end" value="{{ item.size_end }}">
+                                        <input type="hidden" name="busqueda" value="{{ busqueda }}">
+                                        <input type="hidden" name="producto_id" value="{{ producto_seleccionado }}">
+                                        <input type="hidden" name="color_filtro" value="{{ color_filtro }}">
+                                        <input type="hidden" name="rango_filtro" value="{{ rango_filtro }}">
+                                        {% if item.color_id %}
+                                        <input type="hidden" name="color_id" value="{{ item.color_id }}">
+                                        {% endif %}
+                                        <input type="number" name="cantidad" min="1" step="1"
+                                               value="1" class="form-control form-control-sm"
+                                               aria-label="Pares a agregar para {{ item.codigo }} talla {{ item.size_start }} a {{ item.size_end }}"
+                                               required>
+                                        <button type="submit" class="btn btn-sm btn-primary text-nowrap">Agregar</button>
+                                    </form>
+                                    {% if item.cantidad_sin_talla %}
+                                    <form action="/inventario/distribuir" method="POST" class="d-flex gap-2">
+                                        <input type="hidden" name="base_price_id" value="{{ item.base_price_id }}">
+                                        <input type="hidden" name="sucursal_id" value="{{ item.sucursal_id }}">
+                                        <input type="hidden" name="size_start" value="{{ item.size_start }}">
+                                        <input type="hidden" name="size_end" value="{{ item.size_end }}">
+                                        <input type="hidden" name="busqueda" value="{{ busqueda }}">
+                                        <input type="hidden" name="producto_id" value="{{ producto_seleccionado }}">
+                                        <input type="hidden" name="color_filtro" value="{{ color_filtro }}">
+                                        <input type="hidden" name="rango_filtro" value="{{ rango_filtro }}">
+                                        {% if item.color_id %}
+                                        <input type="hidden" name="color_id" value="{{ item.color_id }}">
+                                        {% endif %}
+                                        <input type="number" name="cantidad" min="1"
+                                               max="{{ item.cantidad_sin_talla }}" step="1"
+                                               value="1" class="form-control form-control-sm"
+                                               aria-label="Pares anteriores a asignar a talla {{ item.size_start }} a {{ item.size_end }}"
+                                               required>
+                                        <button type="submit" class="btn btn-sm btn-outline-warning text-nowrap">
+                                            Asignar anteriores ({{ item.cantidad_sin_talla }})
+                                        </button>
+                                    </form>
+                                    {% endif %}
+                                </td>
+                                {% if rango_filtro %}
+                                <td>
+                                    <input form="inventario-masivo-form" type="hidden"
+                                           name="base_price_ids" value="{{ item.base_price_id }}">
+                                    <input form="inventario-masivo-form" type="hidden"
+                                           name="color_ids"
+                                           value="{{ item.color_id if item.color_id is not none else '' }}">
+                                    <input form="inventario-masivo-form" type="hidden"
+                                           name="size_starts" value="{{ item.size_start }}">
+                                    <input form="inventario-masivo-form" type="hidden"
+                                           name="size_ends" value="{{ item.size_end }}">
+                                    <input form="inventario-masivo-form" type="number"
+                                           name="cantidades" min="0" step="1"
+                                           class="form-control form-control-sm"
+                                           placeholder="0" aria-label="Pares a agregar en lote para {{ item.codigo }} talla {{ item.size_start }} a {{ item.size_end }}">
+                                </td>
+                                {% endif %}
+                            </tr>
+                            {% else %}
+                            <tr>
+                                <td colspan="{{ 8 if rango_filtro else 7 }}" class="text-center text-muted py-4">
+                                    No hay tallas o colores que coincidan con el filtro.
+                                </td>
+                            </tr>
+                            {% endfor %}
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+        </div>
+        {% else %}
+        <div class="alert alert-info">
+            Escriba una marca, código o descripción; luego seleccione un producto para consultar sus tallas.
+        </div>
+        {% endif %}
+    </main>
+{% endblock %}
+{% block scripts %}
+    <script id="colores-por-producto" type="application/json">{{ colores_por_producto | tojson }}</script>
+    <script id="rangos-por-producto" type="application/json">{{ rangos_por_producto | tojson }}</script>
+    <script>
+        const coloresPorProducto = JSON.parse(
+            document.getElementById("colores-por-producto").textContent
+        );
+        const productoSelect = document.getElementById("producto-inventario");
+        const colorSelect = document.getElementById("color-filtro");
+        const rangoSelect = document.getElementById("rango-filtro");
+        const busquedaInput = document.getElementById("busqueda-inventario");
+        const busquedaEstado = document.getElementById("busqueda-inventario-estado");
+        const colorInicial = "{{ color_filtro }}";
+        const rangoInicial = "{{ rango_filtro }}";
+        const rangosPorProducto = JSON.parse(
+            document.getElementById("rangos-por-producto").textContent
+        );
+        const opcionesProductos = Array.from(productoSelect.options).filter(
+            opcion => opcion.value
+        );
+
+        function filtrarProductos(preservarColor = false) {
+            const termino = busquedaInput.value.trim().toLocaleLowerCase();
+            const productoAnterior = productoSelect.value;
+            const opcionesFiltradas = opcionesProductos.filter(opcion =>
+                opcion.dataset.search.toLocaleLowerCase().includes(termino)
+            );
+            productoSelect.replaceChildren(
+                new Option("Escriba y seleccione un producto", ""),
+                ...opcionesFiltradas
+            );
+            productoSelect.value = opcionesFiltradas.some(
+                opcion => opcion.value === productoAnterior
+            ) ? productoAnterior : "";
+            busquedaEstado.textContent = termino
+                ? `${opcionesFiltradas.length} producto(s) encontrado(s).`
+                : "";
+            actualizarColores(preservarColor);
+            actualizarRangos(preservarColor);
+        }
+
+        busquedaInput.addEventListener("input", () => filtrarProductos());
+
+        function actualizarColores(preservarColor = false) {
+            const productId = productoSelect.value;
+            const colores = productId ? coloresPorProducto[productId] || [] : [];
+            colorSelect.replaceChildren();
+
+            if (!productId) {
+                colorSelect.append(new Option("Seleccione un producto primero", ""));
+                colorSelect.disabled = true;
+                return;
+            }
+
+            if (colores.length) {
+                colorSelect.append(new Option("Todos los colores", ""));
+                colores.forEach(color => {
+                    colorSelect.append(new Option(color.name, String(color.id)));
+                });
+            } else {
+                colorSelect.append(new Option("Sin color asignado", "sin_color"));
+            }
+
+            if (!colores.length) {
+                colorSelect.value = "sin_color";
+            } else if (preservarColor && colores.some(color => String(color.id) === colorInicial)) {
+                colorSelect.value = colorInicial;
+            } else {
+                colorSelect.value = "";
+            }
+            colorSelect.disabled = false;
+        }
+
+        function actualizarRangos(preservarRango = false) {
+            const productId = productoSelect.value;
+            const rangos = productId ? rangosPorProducto[productId] || [] : [];
+            rangoSelect.replaceChildren(new Option("Todos los rangos", ""));
+
+            if (!productId) {
+                rangoSelect.disabled = true;
+                return;
+            }
+
+            rangos.forEach(rango => {
+                rangoSelect.append(new Option(rango.label, rango.value));
+            });
+            rangoSelect.value = preservarRango && rangos.some(
+                rango => rango.value === rangoInicial
+            ) ? rangoInicial : "";
+            rangoSelect.disabled = false;
+        }
+
+        productoSelect.addEventListener("change", () => {
+            actualizarColores();
+            actualizarRangos();
+        });
+        filtrarProductos(true);
+
+        const inventarioMasivoForm = document.getElementById("inventario-masivo-form");
+        if (inventarioMasivoForm) {
+            inventarioMasivoForm.addEventListener("submit", event => {
+                const cantidadesMasivas = Array.from(
+                    document.querySelectorAll(
+                        'input[form="inventario-masivo-form"][name="cantidades"]'
+                    )
+                );
+                const hayCantidad = cantidadesMasivas.some(
+                    input => Number(input.value) > 0
+                );
+                if (!hayCantidad) {
+                    event.preventDefault();
+                    document.getElementById("inventario-masivo-estado").textContent =
+                        "Ingresa una cantidad mayor que cero en al menos una talla.";
+                }
+            });
+        }
+    </script>
+{% endblock %}

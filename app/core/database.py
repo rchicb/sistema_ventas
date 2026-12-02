@@ -157,8 +157,13 @@ def init_db():
             id SERIAL PRIMARY KEY,
             code VARCHAR(20) NOT NULL UNIQUE,
             description VARCHAR(100) NOT NULL,
+            branch_type VARCHAR(20) NOT NULL DEFAULT 'venta',
             state_id INT NOT NULL DEFAULT 1 REFERENCES states(id)
         )
+        """,
+        """
+        ALTER TABLE branches
+        ADD COLUMN IF NOT EXISTS branch_type VARCHAR(20) NOT NULL DEFAULT 'venta'
         """,
         """
         CREATE TABLE IF NOT EXISTS sales (
@@ -176,6 +181,71 @@ def init_db():
             product_description VARCHAR(200),
             exclude_from_profit BOOLEAN NOT NULL DEFAULT FALSE
         )
+        """,
+        """
+        CREATE TABLE IF NOT EXISTS inventory_stock (
+            id SERIAL PRIMARY KEY,
+            base_price_id INT NOT NULL REFERENCES base_price(id) ON DELETE CASCADE,
+            branch_id INT REFERENCES branches(id),
+            color_id INT REFERENCES colors(id) ON DELETE RESTRICT,
+            size_start NUMERIC(5, 2),
+            size_end NUMERIC(5, 2),
+            quantity INT NOT NULL DEFAULT 0 CHECK (quantity >= 0)
+        )
+        """,
+        """
+        ALTER TABLE inventory_stock
+        ADD COLUMN IF NOT EXISTS size_start NUMERIC(5, 2)
+        """,
+        """
+        ALTER TABLE inventory_stock
+        ADD COLUMN IF NOT EXISTS size_end NUMERIC(5, 2)
+        """,
+        """
+        ALTER TABLE inventory_stock
+        ADD COLUMN IF NOT EXISTS branch_id INT REFERENCES branches(id)
+        """,
+        """
+        DROP INDEX IF EXISTS inventory_stock_without_color_idx
+        """,
+        """
+        DROP INDEX IF EXISTS inventory_stock_with_color_idx
+        """,
+        """
+        DROP INDEX IF EXISTS inventory_stock_without_color_size_idx
+        """,
+        """
+        DROP INDEX IF EXISTS inventory_stock_with_color_size_idx
+        """,
+        """
+        DROP INDEX IF EXISTS inventory_stock_without_color_unassigned_idx
+        """,
+        """
+        DROP INDEX IF EXISTS inventory_stock_with_color_unassigned_idx
+        """,
+        """
+        CREATE UNIQUE INDEX IF NOT EXISTS inventory_stock_without_color_size_branch_idx
+        ON inventory_stock (branch_id, base_price_id, size_start, size_end)
+        WHERE color_id IS NULL AND size_start IS NOT NULL AND size_end IS NOT NULL
+        """,
+        """
+        CREATE UNIQUE INDEX IF NOT EXISTS inventory_stock_with_color_size_branch_idx
+        ON inventory_stock (branch_id, base_price_id, color_id, size_start, size_end)
+        WHERE color_id IS NOT NULL AND size_start IS NOT NULL AND size_end IS NOT NULL
+        """,
+        """
+        CREATE UNIQUE INDEX IF NOT EXISTS inventory_stock_without_color_unassigned_branch_idx
+        ON inventory_stock (branch_id, base_price_id)
+        WHERE color_id IS NULL AND size_start IS NULL AND size_end IS NULL
+        """,
+        """
+        CREATE UNIQUE INDEX IF NOT EXISTS inventory_stock_with_color_unassigned_branch_idx
+        ON inventory_stock (branch_id, base_price_id, color_id)
+        WHERE color_id IS NOT NULL AND size_start IS NULL AND size_end IS NULL
+        """,
+        """
+        ALTER TABLE sales
+        ADD COLUMN IF NOT EXISTS inventory_deducted BOOLEAN NOT NULL DEFAULT FALSE
         """,
         """
         ALTER TABLE sales
@@ -315,10 +385,9 @@ def init_db():
             )
             cursor.executemany(
                 """
-                INSERT INTO branches (code, description)
-                VALUES (%s, %s)
-                ON CONFLICT (code)
-                DO UPDATE SET description = EXCLUDED.description
+                INSERT INTO branches (code, description, branch_type, state_id)
+                VALUES (%s, %s, 'venta', 1)
+                ON CONFLICT (code) DO NOTHING
                 """,
                 [
                     ("A", "Puesto Arriba"),
@@ -326,6 +395,99 @@ def init_db():
                     ("C", "Puesto Salida"),
                 ],
             )
+            cursor.executemany(
+                """
+                INSERT INTO branches (code, description, branch_type, state_id)
+                VALUES (%s, %s, 'bodega', 1)
+                ON CONFLICT (code)
+                DO UPDATE SET
+                    description = EXCLUDED.description,
+                    branch_type = 'bodega',
+                    state_id = 1
+                """,
+                [
+                    ("CASA", "Casa"),
+                    ("MERCADO", "Mercado"),
+                ],
+            )
+            cursor.execute(
+                """
+                UPDATE inventory_stock
+                SET branch_id = (
+                    SELECT id FROM branches WHERE code = 'MERCADO'
+                )
+                WHERE branch_id IS NULL
+                """
+            )
+            cursor.execute(
+                "ALTER TABLE inventory_stock ALTER COLUMN branch_id SET NOT NULL"
+            )
+            cursor.execute(
+                "SELECT pg_advisory_xact_lock(hashtext(%s))",
+                ("inventory_branch_types_v1",),
+            )
+            cursor.execute(
+                "SELECT 1 FROM app_data_migrations WHERE version = %s",
+                ("inventory_branch_types_v1",),
+            )
+            if not cursor.fetchone():
+                cursor.execute(
+                    """
+                    UPDATE branches
+                    SET branch_type = 'venta', state_id = 1
+                    WHERE code NOT IN ('CASA', 'MERCADO')
+                    """
+                )
+                cursor.execute(
+                    """
+                    CREATE TEMP TABLE inventory_stock_by_warehouse
+                    ON COMMIT DROP AS
+                    SELECT MIN(stock.id) AS id,
+                           stock.base_price_id,
+                           CASE
+                               WHEN old_branch.code = 'CASA' THEN casa.id
+                               ELSE mercado.id
+                           END AS branch_id,
+                           stock.color_id,
+                           stock.size_start,
+                           stock.size_end,
+                           SUM(stock.quantity)::INT AS quantity
+                    FROM inventory_stock stock
+                    LEFT JOIN branches old_branch
+                        ON old_branch.id = stock.branch_id
+                    CROSS JOIN branches mercado
+                    LEFT JOIN branches casa
+                        ON casa.code = 'CASA' AND casa.branch_type = 'bodega'
+                    WHERE mercado.code = 'MERCADO'
+                      AND mercado.branch_type = 'bodega'
+                    GROUP BY stock.base_price_id,
+                             CASE
+                                 WHEN old_branch.code = 'CASA' THEN casa.id
+                                 ELSE mercado.id
+                             END,
+                             stock.color_id, stock.size_start, stock.size_end
+                    """
+                )
+                cursor.execute("DELETE FROM inventory_stock")
+                cursor.execute(
+                    """
+                    INSERT INTO inventory_stock (
+                        id, base_price_id, branch_id, color_id,
+                        size_start, size_end, quantity
+                    )
+                    SELECT id, base_price_id, branch_id, color_id,
+                           size_start, size_end, quantity
+                    FROM inventory_stock_by_warehouse
+                    """
+                )
+                cursor.execute(
+                    """
+                    INSERT INTO app_data_migrations (version)
+                    VALUES (%s)
+                    ON CONFLICT (version) DO NOTHING
+                    """,
+                    ("inventory_branch_types_v1",),
+                )
             sizes_base = [
                 ('A', 20, 26), ('B', 27, 32), ('C', 33, 36), ('D', 37, 43),
                 ('E', 16, 21), ('F', 19, 26), ('G', 5, 12), ('H', 34, 43),

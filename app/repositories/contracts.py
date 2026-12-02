@@ -10,6 +10,34 @@ class QueryRepository(Protocol):
 
 
 class CatalogRepositoryPort(QueryRepository, Protocol):
+    def agregar_existencias(
+        self,
+        base_price_id: int,
+        branch_id: int,
+        color_id: int,
+        size_start: Decimal,
+        size_end: Decimal,
+        cantidad: int,
+    ) -> int: ...
+
+    def agregar_existencias_masivo(
+        self,
+        product_id: int,
+        size_label: str,
+        branch_id: int,
+        items: list[tuple[int, int | None, Decimal, Decimal, int]],
+    ) -> int: ...
+
+    def distribuir_existencias(
+        self,
+        base_price_id: int,
+        branch_id: int,
+        color_id: int,
+        size_start: Decimal,
+        size_end: Decimal,
+        cantidad: int,
+    ) -> int: ...
+
     def guardar_producto_duplicado(
         self,
         company_id: int,
@@ -76,7 +104,7 @@ class SalesRepositoryPort(QueryRepository, Protocol):
         segundo_vendedor_id: int = None,
         segunda_comision: Decimal = Decimal("0"),
         product_description: str = None,
-    ) -> None: ...
+    ) -> int: ...
 
     def obtener_reporte_ganancias(
         self,
