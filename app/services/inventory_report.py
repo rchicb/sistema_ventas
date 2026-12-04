@@ -7,20 +7,63 @@ from reportlab.lib.enums import TA_CENTER
 from reportlab.lib.pagesizes import A4, landscape
 from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
 from reportlab.lib.units import mm
-from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
+from reportlab.pdfbase.pdfmetrics import stringWidth
+from reportlab.platypus import (
+    Flowable,
+    Paragraph,
+    SimpleDocTemplate,
+    Spacer,
+    Table,
+    TableStyle,
+)
 
 from app.repositories.contracts import CatalogRepositoryPort
 from app.services.inventory import inventory_size_buckets
 
+# import logging
+
+# Lo defines una sola vez arriba del archivo
+# logger = logging.getLogger("uvicorn")
 
 def _formatear_numero(valor: Decimal) -> str:
     texto = format(Decimal(valor), "f")
     return texto.rstrip("0").rstrip(".") if "." in texto else texto
 
 
+def _colores_existencia(cantidad: int):
+    if cantidad >= 4:
+        return colors.HexColor("#198754"), colors.white
+    if cantidad >= 2:
+        return colors.HexColor("#ffc107"), colors.HexColor("#212529")
+    return colors.HexColor("#dc3545"), colors.white
+
+
+class _InsigniaExistencia(Flowable):
+    def __init__(self, cantidad: int):
+        super().__init__()
+        self.texto = str(cantidad)
+        self.fondo, self.color_texto = _colores_existencia(cantidad)
+        self.tamano_fuente = 8
+        self.width = max(
+            18,
+            stringWidth(self.texto, "Helvetica-Bold", self.tamano_fuente) + 8,
+        )
+        self.height = 12
+
+    def wrap(self, ancho_disponible, alto_disponible):
+        return self.width, self.height
+
+    def draw(self):
+        self.canv.setFillColor(self.fondo)
+        self.canv.roundRect(0, 0, self.width, self.height, 3, stroke=0, fill=1)
+        self.canv.setFillColor(self.color_texto)
+        self.canv.setFont("Helvetica-Bold", self.tamano_fuente)
+        self.canv.drawCentredString(self.width / 2, 3, self.texto)
+
+
 def construir_matriz_inventario(
     base_repo: CatalogRepositoryPort,
-    bodega_id: int,
+    bodega_id: int | list[int],
     empresa_id: int | None = None,
     codigo: str = "",
     cantidad_existencia: int | None = None,
@@ -59,15 +102,20 @@ def construir_matriz_inventario(
         return []
 
     base_price_ids = list({producto[0] for producto in productos})
+    bodega_ids = [bodega_id] if isinstance(bodega_id, int) else bodega_id
+
+
     existencias = base_repo.execute_query(
         """
-        SELECT base_price_id, color_id, size_start, size_end, quantity
+        SELECT base_price_id, color_id, size_start, size_end, SUM(quantity)
         FROM inventory_stock
-        WHERE branch_id = %s AND base_price_id = ANY(%s)
+        WHERE branch_id = ANY(%s) AND base_price_id = ANY(%s)
+        GROUP BY base_price_id, color_id, size_start, size_end
         """,
-        (bodega_id, base_price_ids),
+        (bodega_ids, base_price_ids),
         fetch=True,
     ) or []
+
     existencias_por_talla = {}
     existencias_sin_talla = {}
     for base_price_id, color_id, inicio, fin, cantidad in existencias:
@@ -76,7 +124,6 @@ def construir_matriz_inventario(
             existencias_sin_talla[key] = cantidad
         else:
             existencias_por_talla[(base_price_id, color_id, inicio, fin)] = cantidad
-
     secciones = {}
     for (
         base_price_id, empresa_id_fila, empresa, codigo_producto, rango,
@@ -104,15 +151,18 @@ def construir_matriz_inventario(
                 "productos": [],
             },
         )
+        
         cantidad_sin_talla = existencias_sin_talla.get(
             (base_price_id, color_id), 0
         )
+        
         cantidades = [
             existencias_por_talla.get(
                 (base_price_id, color_id, talla_inicio, talla_fin), 0
             )
             for talla_inicio, talla_fin in tallas
         ]
+        
         cantidades_completas = [cantidad_sin_talla, *cantidades]
         if cantidad_existencia is not None:
             if cantidad_existencia not in cantidades_completas:
@@ -129,12 +179,33 @@ def construir_matriz_inventario(
                 "codigo": codigo_producto,
                 "color": color or "Sin color",
                 "cantidades": cantidades_visibles,
+                "total": sum(
+                    cantidad
+                    for cantidad in cantidades_visibles
+                    if cantidad is not None
+                ),
             }
         )
 
     resultado = [
         seccion for seccion in secciones.values() if seccion["productos"]
     ]
+    for seccion in resultado:
+        seccion["incluye_sin_talla"] = any(
+            producto["cantidades"][0] not in (None, 0)
+            for producto in seccion["productos"]
+        )
+        seccion["totales_cantidades"] = [
+            sum(
+                producto["cantidades"][indice]
+                for producto in seccion["productos"]
+                if producto["cantidades"][indice] is not None
+            )
+            for indice in range(len(seccion["tallas"]) + 1)
+        ]
+        seccion["total"] = sum(
+            producto["total"] for producto in seccion["productos"]
+        )
     return sorted(
         resultado,
         key=lambda seccion: (
@@ -214,29 +285,45 @@ def crear_pdf_reporte_inventario(
                 f"({escape(seccion['rango'])})"
             )
             contenido.append(Paragraph(encabezado, estilo_seccion))
-            encabezados = [
-                "Código", "Color", "Sin talla", *seccion["tallas"]
-            ]
+            encabezados = ["Código", "Color"]
+            if seccion["incluye_sin_talla"]:
+                encabezados.append("Sin talla")
+            encabezados.extend(seccion["tallas"])
+            encabezados.append("Total")
             tabla_datos = [encabezados]
             for producto in seccion["productos"]:
                 cantidades = [
-                    "" if cantidad is None else str(cantidad)
+                    "" if cantidad is None else _InsigniaExistencia(cantidad)
                     for cantidad in producto["cantidades"]
                 ]
+                if not seccion["incluye_sin_talla"]:
+                    cantidades = cantidades[1:]
                 tabla_datos.append(
                     [
                         Paragraph(escape(str(producto["codigo"])), estilo_celda),
                         Paragraph(escape(str(producto["color"])), estilo_celda),
                         *cantidades,
+                        str(producto["total"]),
                     ]
                 )
-            ancho_fijos = (75, 75, 55)
+            totales_cantidades = seccion["totales_cantidades"]
+            if not seccion["incluye_sin_talla"]:
+                totales_cantidades = totales_cantidades[1:]
+            tabla_datos.append(
+                ["Totales", "", *map(str, totales_cantidades), str(seccion["total"])]
+            )
+            ancho_fijos = [75, 75]
+            if seccion["incluye_sin_talla"]:
+                ancho_fijos.append(55)
+            ancho_total = 48
             ancho_talla = (
-                ancho_disponible - sum(ancho_fijos)
+                ancho_disponible - sum(ancho_fijos) - ancho_total
             ) / max(len(seccion["tallas"]), 1)
             tabla = Table(
                 tabla_datos,
-                colWidths=[*ancho_fijos] + [ancho_talla] * len(seccion["tallas"]),
+                colWidths=[*ancho_fijos]
+                + [ancho_talla] * len(seccion["tallas"])
+                + [ancho_total],
                 repeatRows=1,
                 hAlign="LEFT",
             )
@@ -257,10 +344,19 @@ def crear_pdf_reporte_inventario(
                         ("RIGHTPADDING", (0, 0), (-1, -1), 4),
                         ("TOPPADDING", (0, 0), (-1, -1), 3),
                         ("BOTTOMPADDING", (0, 0), (-1, -1), 3),
+                        ("BACKGROUND", (0, -1), (-1, -1), colors.HexColor("#d9e2f3")),
+                        ("FONTNAME", (0, -1), (-1, -1), "Helvetica-Bold"),
                     ]
                 )
             )
             contenido.extend([tabla, Spacer(1, 8)])
+    total_general = sum(seccion["total"] for seccion in secciones)
+    contenido.append(
+        Paragraph(
+            f"<b>Total general: {total_general} pares</b>",
+            estilo_seccion,
+        )
+    )
 
     documento.build(contenido)
     return buffer.getvalue()

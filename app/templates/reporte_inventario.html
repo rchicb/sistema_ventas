@@ -77,6 +77,16 @@
                             {% endfor %}
                         </select>
                     </div>
+                    <div class="col-12">
+                        <div class="form-check">
+                            <input id="mezclar-sucursales" name="mezclar_sucursales"
+                                   type="checkbox" value="true" class="form-check-input"
+                                   {% if mezclar_sucursales %}checked{% endif %}>
+                            <label for="mezclar-sucursales" class="form-check-label">
+                                Mezclar inventario de todas las bodegas activas
+                            </label>
+                        </div>
+                    </div>
                     <div class="col-12 col-md-2 d-grid">
                         <button type="submit" class="btn btn-primary">Filtrar</button>
                     </div>
@@ -92,7 +102,8 @@
             <small class="text-muted">
                 {% if empresa_nombre %}Empresa: {{ empresa_nombre }} · {% endif %}
                 {% if codigo %}Código contiene: {{ codigo }} · {% endif %}
-                {% if cantidad_existencia is not none %}Existencia: {{ cantidad_existencia }} par(es){% endif %}
+                {% if cantidad_existencia is not none %}Existencia: {{ cantidad_existencia }} par(es) · {% endif %}
+                <strong>Total general: {{ total_general }} pares</strong>
             </small>
         </div>
 
@@ -111,10 +122,13 @@
                             <tr>
                                 <th>Código</th>
                                 <th>Color</th>
+                                {% if seccion.incluye_sin_talla %}
                                 <th>Sin talla</th>
+                                {% endif %}
                                 {% for talla in seccion.tallas %}
                                 <th>{{ talla }}</th>
                                 {% endfor %}
+                                <th>Total</th>
                             </tr>
                         </thead>
                         <tbody>
@@ -123,19 +137,32 @@
                                 <td>{{ producto.codigo }}</td>
                                 <td>{{ producto.color }}</td>
                                 {% for cantidad in producto.cantidades %}
-                                <td>{% if cantidad is not none %}                                    
-                                    {% if cantidad > 1 and cantidad <= 3 %}
-                                    <span class="badge bg-warning text-dark">{{ cantidad }}</span>
-                                    {% elif cantidad <= 1 %}
-                                    <span class="badge bg-danger">{{ cantidad }}</span>
-                                    {% else %}
-                                    <span class="badge bg-success">{{ cantidad }}</span>
-                                    {% endif %}
-                                    {% else %}—{% endif %}</td>
+                                {% if seccion.incluye_sin_talla or not loop.first %}
+                                <td>{% if cantidad is not none %}
+                                    {% if cantidad > 1 and cantidad <= 3 %} <span class="badge bg-warning text-dark">{{ cantidad }}</span>
+                                        {% elif cantidad <= 1 %} <span class="badge bg-danger">{{ cantidad }}</span>
+                                            {% else %}
+                                            <span class="badge bg-success">{{ cantidad }}</span>
+                                            {% endif %}
+                                            {% else %}—{% endif %}</td>
+                                {% endif %}
                                 {% endfor %}
+                                <td>{{ producto.total }}</td>
                             </tr>
                             {% endfor %}
                         </tbody>
+                        <tfoot class="table-light fw-bold">
+                            <tr>
+                                <td colspan="2">Totales</td>
+                                {% if seccion.incluye_sin_talla %}
+                                <td>{{ seccion.totales_cantidades[0] }}</td>
+                                {% endif %}
+                                {% for cantidad in seccion.totales_cantidades[1:] %}
+                                <td>{{ cantidad }}</td>
+                                {% endfor %}
+                                <td>{{ seccion.total }}</td>
+                            </tr>
+                        </tfoot>
                     </table>
                 </div>
             </div>
