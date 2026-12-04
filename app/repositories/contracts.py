@@ -28,6 +28,12 @@ class CatalogRepositoryPort(QueryRepository, Protocol):
         items: list[tuple[int, int | None, Decimal, Decimal, int]],
     ) -> int: ...
 
+    def actualizar_existencias_masivo(
+        self,
+        branch_id: int,
+        items: list[tuple[int, int | None, Decimal, Decimal, str, int]],
+    ) -> int: ...
+
     def distribuir_existencias(
         self,
         base_price_id: int,

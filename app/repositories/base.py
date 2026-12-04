@@ -207,6 +207,91 @@ class CatalogRepository(BaseRepository):
         finally:
             db_pool.put_connection(conn)
 
+    def actualizar_existencias_masivo(
+        self,
+        branch_id: int,
+        items: list[tuple[int, int | None, Decimal, Decimal, str, int]],
+    ) -> int:
+        if not items:
+            raise ValueError("Seleccione al menos una existencia para actualizar.")
+        if any(
+            operacion not in {"agregar", "descontar", "reemplazar"}
+            or cantidad < 0
+            or cantidad > 2_147_483_647
+            for _, _, _, _, operacion, cantidad in items
+        ):
+            raise ValueError("La operación o cantidad de una existencia no es válida.")
+        claves = {
+            (base_price_id, color_id, size_start, size_end)
+            for base_price_id, color_id, size_start, size_end, _, _ in items
+        }
+        if len(claves) != len(items):
+            raise ValueError("No se puede actualizar una talla más de una vez.")
+
+        conn = db_pool.get_connection()
+        try:
+            with conn.cursor() as cursor:
+                for (
+                    base_price_id, color_id, size_start, size_end,
+                    operacion, cantidad,
+                ) in items:
+                    self._validar_talla_inventario(
+                        cursor, base_price_id, branch_id, color_id,
+                        size_start, size_end,
+                    )
+                    cursor.execute(
+                        """
+                        SELECT id, quantity FROM inventory_stock
+                        WHERE base_price_id = %s
+                          AND branch_id = %s
+                          AND color_id IS NOT DISTINCT FROM %s
+                          AND size_start = %s AND size_end = %s
+                        FOR UPDATE
+                        """,
+                        (
+                            base_price_id, branch_id, color_id,
+                            size_start, size_end,
+                        ),
+                    )
+                    existencia = cursor.fetchone()
+                    cantidad_actual = existencia[1] if existencia else 0
+                    if operacion == "agregar":
+                        cantidad_nueva = cantidad_actual + cantidad
+                    elif operacion == "descontar":
+                        cantidad_nueva = max(cantidad_actual - cantidad, 0)
+                    else:
+                        cantidad_nueva = cantidad
+                    if cantidad_nueva > 2_147_483_647:
+                        raise ValueError(
+                            "La cantidad resultante supera el máximo permitido."
+                        )
+                    if existencia:
+                        cursor.execute(
+                            "UPDATE inventory_stock SET quantity = %s WHERE id = %s",
+                            (cantidad_nueva, existencia[0]),
+                        )
+                    elif cantidad_nueva:
+                        cursor.execute(
+                            """
+                            INSERT INTO inventory_stock (
+                                base_price_id, branch_id, color_id,
+                                size_start, size_end, quantity
+                            )
+                            VALUES (%s, %s, %s, %s, %s, %s)
+                            """,
+                            (
+                                base_price_id, branch_id, color_id,
+                                size_start, size_end, cantidad_nueva,
+                            ),
+                        )
+            conn.commit()
+            return len(items)
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            db_pool.put_connection(conn)
+
     def distribuir_existencias(
         self,
         base_price_id: int,
