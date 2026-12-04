@@ -67,7 +67,7 @@ def url_reporte_ventas(
 
 def url_inventario(
     busqueda="", producto_id=None, color_filtro="", sucursal_id=None,
-    rango_filtro="",
+    rango_filtro="", empresa_id=None,
 ):
     filtros = {
         nombre: valor
@@ -77,6 +77,7 @@ def url_inventario(
             ("color_filtro", color_filtro),
             ("sucursal_id", sucursal_id),
             ("rango_filtro", rango_filtro),
+            ("empresa_id", empresa_id),
         )
         if valor not in (None, "")
     }
@@ -497,14 +498,17 @@ def mostrar_formularios(
 def mostrar_inventario(
     request: Request,
     busqueda: str = "",
-    producto_id: int = None,
+    producto_id: str = "",
     color_filtro: str = "",
     sucursal_id: int = None,
     rango_filtro: str = "",
+    empresa_id: str = "",
     base_repo: CatalogRepositoryPort = Depends(get_catalog_repo),
     usuario=Depends(administrador_actual),
 ):
     busqueda = busqueda.strip()
+    producto_id = _entero_filtro(producto_id, "producto")
+    empresa_id = _entero_filtro(empresa_id, "empresa")
     sucursales = base_repo.execute_query(
         """
         SELECT id, code, description FROM branches
@@ -528,9 +532,22 @@ def mostrar_inventario(
         sucursal[2] for sucursal in sucursales if sucursal[0] == sucursal_id
     )
 
+    empresas = base_repo.execute_query(
+        """
+        SELECT id, name FROM companies
+        WHERE state_id = 1
+        ORDER BY name
+        """,
+        fetch=True,
+    ) or []
+    if empresa_id is not None and not any(
+        empresa[0] == empresa_id for empresa in empresas
+    ):
+        raise HTTPException(status_code=400, detail="La empresa seleccionada no está activa.")
+
     productos_catalogo = base_repo.execute_query(
         """
-        SELECT DISTINCT p.id, c.name, p.code, p.description
+        SELECT DISTINCT p.id, c.id, c.name, p.code, p.description
         FROM products p
         JOIN companies c ON c.id = p.company_id
         JOIN base_price bp ON bp.product_id = p.id
@@ -582,6 +599,18 @@ def mostrar_inventario(
     producto_ids_activos = {producto[0] for producto in productos_catalogo}
     if producto_id is not None and producto_id not in producto_ids_activos:
         raise HTTPException(status_code=404, detail="El producto seleccionado no está activo.")
+    empresa_por_producto = {
+        producto[0]: producto[1] for producto in productos_catalogo
+    }
+    if (
+        producto_id is not None
+        and empresa_id is not None
+        and empresa_por_producto[producto_id] != empresa_id
+    ):
+        raise HTTPException(
+            status_code=400,
+            detail="El producto seleccionado no pertenece a la empresa indicada.",
+        )
     if producto_id is None and (color_filtro or rango_filtro):
         raise HTTPException(
             status_code=400,
@@ -606,50 +635,59 @@ def mostrar_inventario(
                     status_code=400, detail="El color no está asignado al producto seleccionado."
                 )
 
-    productos = []
+    condiciones = [
+        "bp.state_id = 1",
+        "p.state_id = 1",
+        "c.state_id = 1",
+        "s.state_id = 1",
+    ]
+    parametros = []
     if producto_id is not None:
-        condiciones = [
-            "bp.state_id = 1",
-            "p.state_id = 1",
-            "c.state_id = 1",
-            "s.state_id = 1",
-            "p.id = %s",
+        condiciones.append("p.id = %s")
+        parametros.append(producto_id)
+    if empresa_id is not None:
+        condiciones.append("c.id = %s")
+        parametros.append(empresa_id)
+    if busqueda:
+        condiciones.append(
+            "(c.name ILIKE %s OR p.code ILIKE %s "
+            "OR COALESCE(p.description, '') ILIKE %s)"
+        )
+        parametros.extend([f"%{busqueda}%"] * 3)
+    if color_filtro == "sin_color":
+        condiciones.append("colors.id IS NULL")
+    elif color_filtro:
+        condiciones.append("colors.id = %s")
+        parametros.append(int(color_filtro))
+    productos = base_repo.execute_query(
+        f"""
+        SELECT bp.id, c.name, p.code, p.description, bp.size_label,
+               s.start_number, s.end_number, colors.id, colors.name
+        FROM base_price bp
+        JOIN products p ON p.id = bp.product_id
+        JOIN companies c ON c.id = p.company_id
+        JOIN sizes s ON s.label = bp.size_label
+        LEFT JOIN product_colors pc ON pc.product_id = p.id
+        LEFT JOIN colors ON colors.id = pc.color_id
+        WHERE {" AND ".join(condiciones)}
+        ORDER BY c.name, p.code, bp.size_label, colors.name
+        """,
+        tuple(parametros),
+        fetch=True,
+    ) or []
+    rangos_disponibles = {
+        rango["value"] for rango in rangos_por_producto.get(producto_id, [])
+    }
+    if rango_filtro and rango_filtro not in rangos_disponibles:
+        raise HTTPException(
+            status_code=400,
+            detail="El rango seleccionado no corresponde al producto.",
+        )
+    if rango_filtro:
+        productos = [
+            producto for producto in productos
+            if producto[4] == rango_filtro
         ]
-        parametros = [producto_id]
-        if color_filtro == "sin_color":
-            condiciones.append("colors.id IS NULL")
-        elif color_filtro:
-            condiciones.append("colors.id = %s")
-            parametros.append(int(color_filtro))
-        productos = base_repo.execute_query(
-            f"""
-            SELECT bp.id, c.name, p.code, p.description, bp.size_label,
-                   s.start_number, s.end_number, colors.id, colors.name
-            FROM base_price bp
-            JOIN products p ON p.id = bp.product_id
-            JOIN companies c ON c.id = p.company_id
-            JOIN sizes s ON s.label = bp.size_label
-            LEFT JOIN product_colors pc ON pc.product_id = p.id
-            LEFT JOIN colors ON colors.id = pc.color_id
-            WHERE {" AND ".join(condiciones)}
-            ORDER BY c.name, p.code, bp.size_label, colors.name
-            """,
-            tuple(parametros),
-            fetch=True,
-        ) or []
-        rangos_disponibles = {
-            rango["value"] for rango in rangos_por_producto.get(producto_id, [])
-        }
-        if rango_filtro and rango_filtro not in rangos_disponibles:
-            raise HTTPException(
-                status_code=400,
-                detail="El rango seleccionado no corresponde al producto.",
-            )
-        if rango_filtro:
-            productos = [
-                producto for producto in productos
-                if producto[4] == rango_filtro
-            ]
 
     existencias_guardadas = []
     if productos:
@@ -715,9 +753,10 @@ def mostrar_inventario(
     productos_para_selector = [
         {
             "id": producto[0],
-            "label": f"{producto[1]} · {producto[2]}"
-            + (f" — {producto[3]}" if producto[3] else ""),
-            "search": f"{producto[1]} {producto[2]} {producto[3] or ''}",
+            "empresa_id": producto[1],
+            "label": f"{producto[2]} · {producto[3]}"
+            + (f" — {producto[4]}" if producto[4] else ""),
+            "search": f"{producto[2]} {producto[3]} {producto[4] or ''}",
         }
         for producto in productos_catalogo
     ]
@@ -726,6 +765,8 @@ def mostrar_inventario(
             request=request,
             existencias=existencias,
             productos=productos_para_selector,
+            empresas=empresas,
+            empresa_seleccionada=empresa_id,
             colores_por_producto=colores_por_producto,
             rangos_por_producto=rangos_por_producto,
             sucursales=sucursales,
@@ -741,7 +782,7 @@ def mostrar_inventario(
         )
     )
 
-def _entero_filtro_reporte(valor: str, nombre: str) -> int | None:
+def _entero_filtro(valor: str, nombre: str) -> int | None:
     if not valor:
         return None
     try:
@@ -757,6 +798,7 @@ def _cargar_reporte_inventario(
     empresa_id: int | None,
     codigo: str,
     cantidad_existencia: int | None,
+    mezclar_sucursales: bool = False,
 ):
     bodegas = base_repo.execute_query(
         """
@@ -797,8 +839,10 @@ def _cargar_reporte_inventario(
         )
 
     codigo = codigo.strip()
-    bodega_nombre = next(
-        bodega[2] for bodega in bodegas if bodega[0] == sucursal_id
+    bodega_nombre = (
+        "Todas las bodegas"
+        if mezclar_sucursales
+        else next(bodega[2] for bodega in bodegas if bodega[0] == sucursal_id)
     )
     empresa_nombre = next(
         (empresa[1] for empresa in empresas if empresa[0] == empresa_id),
@@ -806,7 +850,7 @@ def _cargar_reporte_inventario(
     )
     secciones = construir_matriz_inventario(
         base_repo,
-        sucursal_id,
+        [bodega[0] for bodega in bodegas] if mezclar_sucursales else sucursal_id,
         empresa_id,
         codigo,
         cantidad_existencia,
@@ -816,6 +860,7 @@ def _cargar_reporte_inventario(
         "empresa_id": empresa_id,
         "codigo": codigo,
         "cantidad_existencia": cantidad_existencia,
+        "mezclar_sucursales": mezclar_sucursales,
     }
     pdf_url = "/inventario/reporte/pdf?" + urlencode(
         {
@@ -833,7 +878,9 @@ def _cargar_reporte_inventario(
         "empresa_nombre": empresa_nombre,
         "codigo": codigo,
         "cantidad_existencia": cantidad_existencia,
+        "mezclar_sucursales": mezclar_sucursales,
         "secciones": secciones,
+        "total_general": sum(seccion["total"] for seccion in secciones),
         "pdf_url": pdf_url,
     }
 
@@ -844,15 +891,17 @@ def mostrar_reporte_inventario(
     empresa_id: str = "",
     codigo: str = "",
     cantidad_existencia: str = "",
+    mezclar_sucursales: bool = False,
     base_repo: CatalogRepositoryPort = Depends(get_catalog_repo),
     usuario=Depends(administrador_actual),
 ):
     contexto = _cargar_reporte_inventario(
         base_repo,
         sucursal_id,
-        _entero_filtro_reporte(empresa_id, "empresa"),
+        _entero_filtro(empresa_id, "empresa"),
         codigo,
-        _entero_filtro_reporte(cantidad_existencia, "existencia"),
+        _entero_filtro(cantidad_existencia, "existencia"),
+        mezclar_sucursales,
     )
     return HTMLResponse(
         content=templates.env.get_template("reporte_inventario.html").render(
@@ -869,15 +918,17 @@ def descargar_reporte_inventario_pdf(
     empresa_id: str = "",
     codigo: str = "",
     cantidad_existencia: str = "",
+    mezclar_sucursales: bool = False,
     base_repo: CatalogRepositoryPort = Depends(get_catalog_repo),
     usuario=Depends(administrador_actual),
 ):
     contexto = _cargar_reporte_inventario(
         base_repo,
         sucursal_id,
-        _entero_filtro_reporte(empresa_id, "empresa"),
+        _entero_filtro(empresa_id, "empresa"),
         codigo,
-        _entero_filtro_reporte(cantidad_existencia, "existencia"),
+        _entero_filtro(cantidad_existencia, "existencia"),
+        mezclar_sucursales,
     )
     pdf = crear_pdf_reporte_inventario(
         contexto["secciones"],
@@ -906,6 +957,7 @@ def agregar_existencias(
     producto_id: int = Form(None, ge=1),
     color_filtro: str = Form(""),
     rango_filtro: str = Form(""),
+    empresa_id: str = Form(""),
     base_repo: CatalogRepositoryPort = Depends(get_catalog_repo),
     usuario=Depends(administrador_actual),
 ):
@@ -918,7 +970,8 @@ def agregar_existencias(
         raise HTTPException(status_code=400, detail=str(error))
     return RedirectResponse(
         url=url_inventario(
-            busqueda, producto_id, color_filtro, sucursal_id, rango_filtro
+            busqueda, producto_id, color_filtro, sucursal_id, rango_filtro,
+            empresa_id,
         ),
         status_code=303,
     )
@@ -935,6 +988,7 @@ def distribuir_existencias(
     producto_id: int = Form(None, ge=1),
     color_filtro: str = Form(""),
     rango_filtro: str = Form(""),
+    empresa_id: str = Form(""),
     base_repo: CatalogRepositoryPort = Depends(get_catalog_repo),
     usuario=Depends(administrador_actual),
 ):
@@ -947,10 +1001,110 @@ def distribuir_existencias(
         raise HTTPException(status_code=400, detail=str(error))
     return RedirectResponse(
         url=url_inventario(
-            busqueda, producto_id, color_filtro, sucursal_id, rango_filtro
+            busqueda, producto_id, color_filtro, sucursal_id, rango_filtro,
+            empresa_id,
         ),
         status_code=303,
     )
+
+@router.post("/inventario/actualizar-masivo")
+def actualizar_existencias_masivo(
+    sucursal_id: int = Form(..., ge=1),
+    base_price_ids: list[int] = Form([]),
+    color_ids: list[str] = Form([]),
+    size_starts: list[Decimal] = Form([]),
+    size_ends: list[Decimal] = Form([]),
+    operaciones: list[str] = Form([]),
+    cantidades: list[str] = Form([]),
+    busqueda: str = Form(""),
+    producto_id: str = Form(""),
+    color_filtro: str = Form(""),
+    rango_filtro: str = Form(""),
+    empresa_id: str = Form(""),
+    base_repo: CatalogRepositoryPort = Depends(get_catalog_repo),
+    usuario=Depends(administrador_actual),
+):
+    campos_existencias = (
+        base_price_ids, color_ids, size_starts, size_ends,
+        operaciones, cantidades,
+    )
+    if len({len(campo) for campo in campos_existencias}) != 1:
+        raise HTTPException(
+            status_code=400, detail="Los datos de las existencias no coinciden."
+        )
+
+    items = []
+    for base_price_id, color_texto, size_start, size_end, operacion, cantidad_texto in zip(
+        *campos_existencias
+    ):
+        try:
+            color_id = int(color_texto) if color_texto else None
+            cantidad = int(cantidad_texto) if cantidad_texto.strip() else 0
+        except ValueError:
+            raise HTTPException(
+                status_code=400, detail="La cantidad o el color no son válidos."
+            )
+        if cantidad < 0:
+            raise HTTPException(
+                status_code=400,
+                detail="La cantidad no puede ser negativa.",
+            )
+        if not operacion:
+            if cantidad:
+                raise HTTPException(
+                    status_code=400,
+                    detail="Seleccione una operación para cada cantidad ingresada.",
+                )
+            continue
+        if operacion not in {"agregar", "descontar", "reemplazar"}:
+            raise HTTPException(
+                status_code=400, detail="La operación seleccionada no es válida."
+            )
+        if cantidad == 0 and operacion != "reemplazar":
+            continue
+        items.append(
+            (
+                base_price_id, color_id, size_start, size_end,
+                operacion, cantidad,
+            )
+        )
+
+    if not items:
+        raise HTTPException(
+            status_code=400,
+            detail="Seleccione al menos una fila con cambios para aplicar.",
+        )
+    if color_filtro:
+        try:
+            color_esperado = (
+                None if color_filtro == "sin_color" else int(color_filtro)
+            )
+        except ValueError:
+            raise HTTPException(
+                status_code=400, detail="El color seleccionado no es válido."
+            )
+        if any(item[1] != color_esperado for item in items):
+            raise HTTPException(
+                status_code=400,
+                detail="Las filas no coinciden con el color seleccionado.",
+            )
+
+    try:
+        base_repo.actualizar_existencias_masivo(sucursal_id, items)
+    except ValueError as error:
+        raise HTTPException(status_code=400, detail=str(error))
+    return RedirectResponse(
+        url=url_inventario(
+            busqueda,
+            _entero_filtro(producto_id, "producto"),
+            color_filtro,
+            sucursal_id,
+            rango_filtro,
+            _entero_filtro(empresa_id, "empresa"),
+        ),
+        status_code=303,
+    )
+
 
 @router.post("/inventario/agregar-masivo")
 def agregar_existencias_masivo(
@@ -964,6 +1118,7 @@ def agregar_existencias_masivo(
     cantidades: list[str] = Form(...),
     busqueda: str = Form(""),
     color_filtro: str = Form(""),
+    empresa_id: str = Form(""),
     base_repo: CatalogRepositoryPort = Depends(get_catalog_repo),
     usuario=Depends(administrador_actual),
 ):
@@ -1022,7 +1177,8 @@ def agregar_existencias_masivo(
         raise HTTPException(status_code=400, detail=str(error))
     return RedirectResponse(
         url=url_inventario(
-            busqueda, producto_id, color_filtro, sucursal_id, rango_filtro
+            busqueda, producto_id, color_filtro, sucursal_id, rango_filtro,
+            empresa_id,
         ),
         status_code=303,
     )
