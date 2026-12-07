@@ -139,13 +139,15 @@
                                 {% for cantidad in producto.cantidades %}
                                 {% if seccion.incluye_sin_talla or not loop.first %}
                                 <td>{% if cantidad is not none %}
-                                    {% if cantidad > 1 and cantidad <= 3 %} <span class="badge bg-warning text-dark">{{ cantidad }}</span>
-                                        {% elif cantidad <= 1 %} <span class="badge bg-danger">{{ cantidad }}</span>
-                                            {% else %}
-                                            <span class="badge bg-success">{{ cantidad }}</span>
-                                            {% endif %}
-                                            {% else %}—{% endif %}</td>
-                                {% endif %}
+                                {% if cantidad > 1 and cantidad <= 3 %} 
+                                    <span class="badge bg-primary">{{ cantidad }}</span>
+                                    {% elif cantidad == 1 %} <span class="badge bg-warning text-dark">{{ cantidad }}</span>
+                                    {% elif cantidad == 0 %} <span class="badge bg-danger">{{ cantidad }}</span>
+                                        {% else %}
+                                        <span class="badge bg-success">{{ cantidad }}</span>
+                                        {% endif %}
+                                        {% else %}—{% endif %}</td>
+                                        {% endif %}
                                 {% endfor %}
                                 <td>{{ producto.total }}</td>
                             </tr>

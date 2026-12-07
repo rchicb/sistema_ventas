@@ -64,9 +64,8 @@
             <ul class="mb-0">
                 {% for item in existencias_bajas %}
                 <li>
-                    {{ item[0] }} · {{ item[1] }} · Talla {{ item[2] }}
-                    {% if item[3] == item[4] %}{{ item[3] }}{% else %}{{ item[3] }}–{{ item[4] }}{% endif %}
-                    · {{ item[5] or "Sin color" }} · Bodega {{ item[7] }}
+                    {{ item[0] }} · {{ item[1] }} ·Color {{ item[3] or "Sin color" }} ·
+                     Bodega {{ item[2] }} · Cantidad {{ item[4] }}
                 </li>
                 {% endfor %}
             </ul>
