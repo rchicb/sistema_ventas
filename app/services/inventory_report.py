@@ -34,6 +34,8 @@ def _colores_existencia(cantidad: int):
     if cantidad >= 4:
         return colors.HexColor("#198754"), colors.white
     if cantidad >= 2:
+        return colors.HexColor("#0d6efd"), colors.white
+    if cantidad == 1:
         return colors.HexColor("#ffc107"), colors.HexColor("#212529")
     return colors.HexColor("#dc3545"), colors.white
 

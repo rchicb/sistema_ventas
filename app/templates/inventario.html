@@ -159,9 +159,11 @@
                                 <td class="text-center align-middle">{{ item.color or "Sin color" }}</td>
                                 <td class="text-center align-middle">
                                     {% if item.cantidad > 1 and item.cantidad <= 3 %}
-                                    <span class="badge bg-warning text-dark">{{ item.cantidad }}</span>
-                                    {% elif item.cantidad <= 1 %}
+                                    <span class="badge bg-primary">{{ item.cantidad }}</span>
+                                    {% elif item.cantidad == 0 %}
                                     <span class="badge bg-danger">{{ item.cantidad }}</span>
+                                    {% elif item.cantidad == 1 %}
+                                    <span class="badge bg-warning text-dark">{{ item.cantidad }}</span>
                                     {% else %}
                                     <span class="badge bg-success">{{ item.cantidad }}</span>
                                     {% endif %}
