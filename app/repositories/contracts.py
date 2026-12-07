@@ -10,6 +10,11 @@ class QueryRepository(Protocol):
 
 
 class CatalogRepositoryPort(QueryRepository, Protocol):
+    def actualizar_talla(
+        self, letra_anterior: str, letra: str, inicio: int, fin: int,
+        estado_id: int,
+    ) -> bool: ...
+
     def agregar_existencias(
         self,
         base_price_id: int,

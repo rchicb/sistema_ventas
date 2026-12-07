@@ -20,6 +20,83 @@ class BaseRepository:
 
 
 class CatalogRepository(BaseRepository):
+    def actualizar_talla(
+        self, letra_anterior, letra, inicio, fin, estado_id
+    ) -> bool:
+        conn = db_pool.get_connection()
+        try:
+            with conn.cursor() as cursor:
+                cursor.execute(
+                    "SELECT label FROM sizes WHERE label = %s FOR UPDATE",
+                    (letra_anterior,),
+                )
+                if not cursor.fetchone():
+                    conn.rollback()
+                    return False
+
+                if letra_anterior == letra:
+                    cursor.execute(
+                        """
+                        UPDATE sizes
+                        SET start_number = %s, end_number = %s, state_id = %s
+                        WHERE label = %s
+                        """,
+                        (inicio, fin, estado_id, letra_anterior),
+                    )
+                else:
+                    cursor.execute(
+                        "SELECT 1 FROM sizes WHERE label = %s",
+                        (letra,),
+                    )
+                    if cursor.fetchone():
+                        raise ValueError("Ya existe una categoría con esa letra.")
+
+                    cursor.execute(
+                        """
+                        SELECT 1
+                        FROM base_price anterior
+                        JOIN base_price nueva
+                          ON nueva.product_id = anterior.product_id
+                         AND nueva.size_label = %s
+                        WHERE anterior.size_label = %s
+                        LIMIT 1
+                        """,
+                        (letra, letra_anterior),
+                    )
+                    if cursor.fetchone():
+                        raise ValueError(
+                            "No se puede cambiar la letra: algún producto ya tiene "
+                            "asignada esa categoría."
+                        )
+
+                    cursor.execute(
+                        """
+                        INSERT INTO sizes (label, start_number, end_number, state_id)
+                        VALUES (%s, %s, %s, %s)
+                        ON CONFLICT (label) DO NOTHING
+                        """,
+                        (letra, inicio, fin, estado_id),
+                    )
+                    if cursor.rowcount == 0:
+                        raise ValueError("Ya existe una categoría con esa letra.")
+
+                    cursor.execute(
+                        "UPDATE base_price SET size_label = %s WHERE size_label = %s",
+                        (letra, letra_anterior),
+                    )
+                    cursor.execute(
+                        "DELETE FROM sizes WHERE label = %s",
+                        (letra_anterior,),
+                    )
+
+            conn.commit()
+            return True
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            db_pool.put_connection(conn)
+
     @staticmethod
     def _validar_talla_inventario(
         cursor,

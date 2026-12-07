@@ -201,10 +201,10 @@
                         </div>
                     </div>
                     <!-- Vendedores -->
-                    <div class="accordion-item">
+                    <div class="accordion-item" id="vendedores">
                         <h2 class="accordion-header">
                             <button class="accordion-button collapsed" type="button" data-bs-toggle="collapse" data-bs-target="#collapseVend">
-                                Registrar Nuevo Vendedor
+                                Vendedores
                             </button>
                         </h2>
                         <div id="collapseVend" class="accordion-collapse collapse" data-bs-parent="#catalogosAccordion">
@@ -221,14 +221,44 @@
                                     </div>
                                     <button type="submit" class="btn btn-dark btn-sm w-100">Guardar Vendedor</button>
                                 </form>
+                                <h6 class="mt-4">Vendedores registrados</h6>
+                                <div class="table-responsive">
+                                    <table class="table table-sm table-striped align-middle">
+                                        <thead><tr><th>Código</th><th>Nombre completo</th><th>Estado</th><th></th></tr></thead>
+                                        <tbody>
+                                            {% for vendedor in vendedores_catalogo %}
+                                            {% set form_id = "modificar-vendedor-" ~ vendedor[0] %}
+                                            <tr>
+                                                <td><input form="{{ form_id }}" type="number" min="1" name="code" value="{{ vendedor[1] }}" class="form-control form-control-sm" aria-label="Código de vendedor" required></td>
+                                                <td><input form="{{ form_id }}" type="text" maxlength="100" name="nombre" value="{{ vendedor[2] }}" class="form-control form-control-sm" aria-label="Nombre completo del vendedor" required></td>
+                                                <td>
+                                                    <select form="{{ form_id }}" name="estado_id" class="form-select form-select-sm" aria-label="Estado del vendedor">
+                                                        {% for estado in estados %}
+                                                        <option value="{{ estado[0] }}" {% if estado[0] == vendedor[3] %}selected{% endif %}>{{ estado[1] }}</option>
+                                                        {% endfor %}
+                                                    </select>
+                                                </td>
+                                                <td>
+                                                    <form id="{{ form_id }}" action="/vendedores/modificar" method="POST">
+                                                        <input type="hidden" name="vendedor_id" value="{{ vendedor[0] }}">
+                                                        <button type="submit" class="btn btn-sm btn-outline-primary">Guardar</button>
+                                                    </form>
+                                                </td>
+                                            </tr>
+                                            {% else %}
+                                            <tr><td colspan="4" class="text-center text-muted">No hay vendedores registrados.</td></tr>
+                                            {% endfor %}
+                                        </tbody>
+                                    </table>
+                                </div>
                             </div>
                         </div>
                     </div>
                     <!-- Categorías -->
-                    <div class="accordion-item">
+                    <div class="accordion-item" id="tallas">
                         <h2 class="accordion-header">
                             <button class="accordion-button collapsed" type="button" data-bs-toggle="collapse" data-bs-target="#collapseTalla">
-                                Crear Nueva Categoría de Talla
+                                Categorías de tallas
                             </button>
                         </h2>
                         <div id="collapseTalla" class="accordion-collapse collapse" data-bs-parent="#catalogosAccordion">
@@ -244,6 +274,36 @@
                                     </div>
                                     <button type="submit" class="btn btn-dark btn-sm w-100">Guardar Talla</button>
                                 </form>
+                                <h6 class="mt-4">Tallas registradas</h6>
+                                <div class="table-responsive">
+                                    <table class="table table-sm table-striped align-middle">
+                                        <thead><tr><th>Letra</th><th>Rango numérico</th><th>Estado</th><th></th></tr></thead>
+                                        <tbody>
+                                            {% for talla in tallas_catalogo %}
+                                            {% set form_id = "modificar-talla-" ~ loop.index %}
+                                            <tr>
+                                                <td><input form="{{ form_id }}" type="text" maxlength="1" name="letra" value="{{ talla[0] }}" class="form-control form-control-sm" aria-label="Letra de talla" required></td>
+                                                <td><input form="{{ form_id }}" type="text" name="rango" value="{{ talla[1] }}" class="form-control form-control-sm" aria-label="Rango numérico" required></td>
+                                                <td>
+                                                    <select form="{{ form_id }}" name="estado_id" class="form-select form-select-sm" aria-label="Estado de talla">
+                                                        {% for estado in estados %}
+                                                        <option value="{{ estado[0] }}" {% if estado[0] == talla[2] %}selected{% endif %}>{{ estado[1] }}</option>
+                                                        {% endfor %}
+                                                    </select>
+                                                </td>
+                                                <td>
+                                                    <form id="{{ form_id }}" action="/tallas/modificar" method="POST">
+                                                        <input type="hidden" name="letra_anterior" value="{{ talla[0] }}">
+                                                        <button type="submit" class="btn btn-sm btn-outline-primary">Guardar</button>
+                                                    </form>
+                                                </td>
+                                            </tr>
+                                            {% else %}
+                                            <tr><td colspan="4" class="text-center text-muted">No hay tallas registradas.</td></tr>
+                                            {% endfor %}
+                                        </tbody>
+                                    </table>
+                                </div>
                             </div>
                         </div>
                     </div>
@@ -548,6 +608,12 @@
 
         if (window.location.hash === "#colores") {
             bootstrap.Collapse.getOrCreateInstance(document.getElementById("collapseColores")).show();
+        }
+        if (window.location.hash === "#vendedores") {
+            bootstrap.Collapse.getOrCreateInstance(document.getElementById("collapseVend")).show();
+        }
+        if (window.location.hash === "#tallas") {
+            bootstrap.Collapse.getOrCreateInstance(document.getElementById("collapseTalla")).show();
         }
 
         const productoColores = document.getElementById("producto-colores");

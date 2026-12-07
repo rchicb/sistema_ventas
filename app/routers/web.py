@@ -109,9 +109,8 @@ def dashboard(
     es_admin = usuario["role"] == "admin"
     existencias_bajas = base_repo.execute_query(
         """
-        SELECT c.name, p.code, bp.size_label,
-               inventory.size_start, inventory.size_end,
-               colors.name, inventory.quantity, branch.description
+        SELECT c.name, p.code, branch.description,
+        colors.name, SUM(inventory.quantity) AS total_quantity
         FROM inventory_stock inventory
         JOIN base_price bp ON bp.id = inventory.base_price_id
         JOIN products p ON p.id = bp.product_id
@@ -125,8 +124,8 @@ def dashboard(
           AND bp.state_id = 1 AND p.state_id = 1
           AND c.state_id = 1 AND s.state_id = 1
           AND branch.branch_type = 'bodega' AND branch.state_id = 1
-        ORDER BY c.name, p.code, bp.size_label,
-                 inventory.size_start, colors.name, branch.description
+        GROUP BY c.name, p.code, branch.description, colors.name
+        ORDER BY c.name, p.code, branch.description, colors.name
         """,
         fetch=True,
     ) or []
@@ -422,6 +421,14 @@ def mostrar_formularios(
         """,
         fetch=True
     ) or []
+    tallas_catalogo = base_repo.execute_query(
+        """
+        SELECT label, start_number || ' - ' || end_number, state_id
+        FROM sizes
+        ORDER BY label
+        """,
+        fetch=True,
+    ) or []
     estados = [(1, "Activo"), (2, "Inactivo")]
     empresas = base_repo.execute_query(
         "SELECT id, name FROM companies WHERE state_id = 1 ORDER BY name",
@@ -470,6 +477,10 @@ def mostrar_formularios(
     ) or []
     usuarios = usuario_repo.listar_usuarios() or []
     vendedores_disponibles = usuario_repo.listar_vendedores() or []
+    vendedores_catalogo = base_repo.execute_query(
+        "SELECT id, code, name, state_id FROM seller ORDER BY name",
+        fetch=True,
+    ) or []
 
     # Usamos .render() directo para saltarnos el middleware conflictivo de Starlette
     html_content = templates.env.get_template("formularios.html").render(
@@ -481,7 +492,7 @@ def mostrar_formularios(
         filtros_catalogo_aplicados=filtros_catalogo_aplicados,
         duplicado_id=duplicado_id,
         tallas=tallas_activas,
-        tallas_catalogo=tallas,
+        tallas_catalogo=tallas_catalogo,
         estados=estados,
         empresas=empresas,
         empresas_catalogo=empresas_catalogo,
@@ -491,6 +502,7 @@ def mostrar_formularios(
         usuario=usuario,
         usuarios=usuarios,
         vendedores_disponibles=vendedores_disponibles,
+        vendedores_catalogo=vendedores_catalogo,
     )
     return HTMLResponse(content=html_content)
 
@@ -1813,7 +1825,33 @@ def agregar_vendedor(
         "INSERT INTO seller (name, code, state_id) VALUES ( %s, %s, %s)",
         ( nombre, code, estado_id)
     )
-    return RedirectResponse(url="/formularios", status_code=303)
+    return RedirectResponse(url="/formularios#vendedores", status_code=303)
+
+@router.post("/vendedores/modificar")
+def modificar_vendedor(
+    vendedor_id: int = Form(..., ge=1),
+    code: int = Form(..., ge=1),
+    nombre: str = Form(..., min_length=1, max_length=100),
+    estado_id: int = Form(...),
+    base_repo: CatalogRepositoryPort = Depends(get_catalog_repo),
+    usuario=Depends(administrador_actual),
+):
+    nombre = nombre.strip()
+    if not nombre:
+        raise HTTPException(status_code=400, detail="El nombre del vendedor es obligatorio.")
+    if estado_id not in (1, 2):
+        raise HTTPException(status_code=400, detail="El estado seleccionado no es válido.")
+    actualizado = base_repo.execute_query(
+        """
+        UPDATE seller SET code = %s, name = %s, state_id = %s
+        WHERE id = %s RETURNING id
+        """,
+        (code, nombre, estado_id, vendedor_id),
+        fetch=True,
+    )
+    if not actualizado:
+        raise HTTPException(status_code=404, detail="No se encontró el vendedor.")
+    return RedirectResponse(url="/formularios#vendedores", status_code=303)
 
 @router.post("/productos/agregar")
 def agregar_producto(
@@ -2283,7 +2321,39 @@ def agregar_talla(
         """,
         (letra.upper(), inicio, fin, estado_id)
     )
-    return RedirectResponse(url="/formularios", status_code=303)
+    return RedirectResponse(url="/formularios#tallas", status_code=303)
+
+@router.post("/tallas/modificar")
+def modificar_talla(
+    letra_anterior: str = Form(..., min_length=1, max_length=1),
+    letra: str = Form(..., min_length=1, max_length=1),
+    rango: str = Form(...),
+    estado_id: int = Form(...),
+    base_repo: CatalogRepositoryPort = Depends(get_catalog_repo),
+    usuario=Depends(administrador_actual),
+):
+    try:
+        inicio, fin = [int(value.strip()) for value in rango.split("-", 1)]
+    except (ValueError, TypeError):
+        raise HTTPException(status_code=400, detail="El rango debe tener el formato 42 - 46.")
+    letra_anterior = letra_anterior.strip().upper()
+    letra = letra.strip().upper()
+    if (
+        len(letra_anterior) != 1
+        or len(letra) != 1
+        or estado_id not in (1, 2)
+        or inicio > fin
+    ):
+        raise HTTPException(status_code=400, detail="La letra, estado o rango de talla no es válido.")
+    try:
+        actualizado = base_repo.actualizar_talla(
+            letra_anterior, letra, inicio, fin, estado_id
+        )
+    except ValueError as error:
+        raise HTTPException(status_code=409, detail=str(error))
+    if not actualizado:
+        raise HTTPException(status_code=404, detail="No se encontró la categoría de talla.")
+    return RedirectResponse(url="/formularios#tallas", status_code=303)
 
 @router.post("/usuarios/agregar")
 def agregar_usuario(
