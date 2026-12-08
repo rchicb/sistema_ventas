@@ -115,6 +115,7 @@ class SalesRepositoryPort(QueryRepository, Protocol):
         segundo_vendedor_id: int = None,
         segunda_comision: Decimal = Decimal("0"),
         product_description: str = None,
+        es_muestra: bool = False,
     ) -> int: ...
 
     def obtener_reporte_ganancias(

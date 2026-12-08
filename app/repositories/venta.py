@@ -114,13 +114,14 @@ class VentaRepository(BaseRepository):
         segundo_vendedor_id: int = None,
         segunda_comision: Decimal = Decimal("0"),
         product_description: str = None,
+        es_muestra: bool = False,
     ) -> int:
         query = """
             INSERT INTO sales (
                 seller_id, branch_id, product_id, color_id, number_sold,
                 historical_base_price,
                 sale_price, commission, base_price_id, created_at,
-                product_description, exclude_from_profit
+                product_description, exclude_from_profit, is_sample
             )
             SELECT %s, branch.id, p.id, %s, %s, bp.cost_with_discount, %s, %s, bp.id,
                    COALESCE(%s, CURRENT_DATE),
@@ -131,7 +132,8 @@ class VentaRepository(BaseRepository):
                        ELSE NULL
                    END,
                    LOWER(BTRIM(company.name)) = 'rebajado'
-                     AND LOWER(BTRIM(p.code)) = 'rebajado'
+                     AND LOWER(BTRIM(p.code)) = 'rebajado',
+                   %s
             FROM branches branch
             JOIN base_price bp ON bp.id = %s
             JOIN products p ON p.id = bp.product_id
@@ -168,16 +170,20 @@ class VentaRepository(BaseRepository):
         """
         with db_pool.transaction() as conn:
             with conn.cursor() as cursor:
-                bodega_id = self._id_bodega(cursor)
-                existencia_restante, inventario_descontado = self._descontar_existencia(
-                    cursor, bodega_id, base_price_id, color_id, number_sold
-                )
+                if es_muestra:
+                    existencia_restante = 0
+                    inventario_descontado = False
+                else:
+                    bodega_id = self._id_bodega(cursor)
+                    existencia_restante, inventario_descontado = self._descontar_existencia(
+                        cursor, bodega_id, base_price_id, color_id, number_sold
+                    )
                 cursor.execute(
                     query,
                     (
                         vendedor_id, color_id, number_sold, precio_vendido,
                         comision_vendedor + segunda_comision, fecha,
-                        product_description,
+                        product_description, es_muestra,
                         base_price_id, vendedor_id, sucursal_id,
                         color_id, color_id, number_sold, number_sold,
                         number_sold,
@@ -326,7 +332,7 @@ class VentaRepository(BaseRepository):
             SELECT id, seller_id, branch_id, product_id, color_id, number_sold,
                    historical_base_price, sale_price, commission,
                    base_price_id, created_at, product_description,
-                   exclude_from_profit
+                   exclude_from_profit, is_sample
             FROM sales
             WHERE id = %s
             """,
@@ -432,7 +438,7 @@ class VentaRepository(BaseRepository):
                 cursor.execute(
                     """
                     SELECT branch_id, base_price_id, color_id,
-                           number_sold, inventory_deducted
+                           number_sold, inventory_deducted, is_sample
                     FROM sales
                     WHERE id = %s
                     FOR UPDATE
@@ -445,39 +451,42 @@ class VentaRepository(BaseRepository):
 
                 (
                     sucursal_original, base_price_original, color_original,
-                    numero_original, inventario_descontado,
+                    numero_original, inventario_descontado, es_muestra,
                 ) = venta_original
-                bodega_nueva = self._id_bodega(cursor)
-                bodega_original = (
-                    self._bodega_de_venta(cursor, sucursal_original)
-                    if inventario_descontado else None
-                )
-                existencia_original = (
-                    self._id_existencia_talla(
-                        cursor, bodega_original, base_price_original,
-                        color_original, numero_original,
-                    )
-                    if inventario_descontado else None
-                )
-                existencia_nueva = self._id_existencia_talla(
-                    cursor, bodega_nueva, base_price_id, color_id, numero_vendido
-                )
-                misma_existencia = (
-                    inventario_descontado
-                    and existencia_original is not None
-                    and existencia_original == existencia_nueva
-                )
-                if inventario_descontado and not misma_existencia:
-                    self._devolver_existencia(
-                        cursor, bodega_original, base_price_original,
-                        color_original, numero_original,
-                    )
-                if misma_existencia:
-                    nueva_deduccion = True
+                if es_muestra:
+                    nueva_deduccion = False
                 else:
-                    _, nueva_deduccion = self._descontar_existencia(
+                    bodega_nueva = self._id_bodega(cursor)
+                    bodega_original = (
+                        self._bodega_de_venta(cursor, sucursal_original)
+                        if inventario_descontado else None
+                    )
+                    existencia_original = (
+                        self._id_existencia_talla(
+                            cursor, bodega_original, base_price_original,
+                            color_original, numero_original,
+                        )
+                        if inventario_descontado else None
+                    )
+                    existencia_nueva = self._id_existencia_talla(
                         cursor, bodega_nueva, base_price_id, color_id, numero_vendido
                     )
+                    misma_existencia = (
+                        inventario_descontado
+                        and existencia_original is not None
+                        and existencia_original == existencia_nueva
+                    )
+                    if inventario_descontado and not misma_existencia:
+                        self._devolver_existencia(
+                            cursor, bodega_original, base_price_original,
+                            color_original, numero_original,
+                        )
+                    if misma_existencia:
+                        nueva_deduccion = True
+                    else:
+                        _, nueva_deduccion = self._descontar_existencia(
+                            cursor, bodega_nueva, base_price_id, color_id, numero_vendido
+                        )
 
                 cursor.execute(
                     query,

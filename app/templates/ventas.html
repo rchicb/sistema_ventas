@@ -51,6 +51,14 @@
                                     {% endfor %}
                                 </select>
                             </div>
+                            <div class="form-check mb-3">
+                                <input id="es_muestra" name="es_muestra" type="checkbox"
+                                       value="true" class="form-check-input"
+                                       {% if form_venta.get("es_muestra") %}checked{% endif %}>
+                                <label for="es_muestra" class="form-check-label">
+                                    Es muestra (no descontar del inventario de bodega)
+                                </label>
+                            </div>
                             <div class="mb-3">
                                 <label for="fecha" class="form-label">Fecha de venta</label>
                                 <input type="date" id="fecha" name="fecha" class="form-control"

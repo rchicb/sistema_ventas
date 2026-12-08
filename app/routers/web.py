@@ -1201,6 +1201,7 @@ def mostrar_ventas(
     fecha: str = "",
     duplicar_id: int = None,
     vendedor_id: int = None,
+    sucursal_id: int = None,
     existencia_baja: bool = False,
     venta_repo: SalesRepositoryPort = Depends(get_venta_repo),
     base_repo: CatalogRepositoryPort = Depends(get_catalog_repo),
@@ -1295,6 +1296,7 @@ def mostrar_ventas(
             ),
             "product_description": venta[11] or "",
             "fecha": fecha_venta.isoformat(),
+            "es_muestra": venta[13],
         }
 
     vendedores_comision = base_repo.execute_query(
@@ -1324,6 +1326,10 @@ def mostrar_ventas(
         (form_venta.get("sucursal_id", -1),),
         fetch=True,
     ) or []
+    if duplicar_id is None and sucursal_id is not None and any(
+        sucursal[0] == sucursal_id for sucursal in sucursales
+    ):
+        form_venta["sucursal_id"] = sucursal_id
     if "sucursal_id" in form_venta and not any(
         sucursal[0] == form_venta["sucursal_id"] for sucursal in sucursales
     ):
@@ -1599,6 +1605,7 @@ def registrar_venta(
     color_id: int = Form(None, ge=1),
     vendedor_id: int = Form(None, ge=1),
     product_description: str = Form("", max_length=200),
+    es_muestra: bool = Form(False),
     venta_repo: SalesRepositoryPort = Depends(get_venta_repo),
     usuario=Depends(usuario_actual),
 ):
@@ -1637,12 +1644,14 @@ def registrar_venta(
             segundo_vendedor_id,
             comision_segundo_vendedor,
             product_description.strip() or None,
+            es_muestra,
         )
     except ValueError as error:
         raise HTTPException(status_code=400, detail=str(error))
     parametros_retorno = {
         "fecha": fecha.isoformat(),
         "vendedor_id": vendedor_id,
+        "sucursal_id": sucursal_id,
     }
     if existencia_restante == 1:
         parametros_retorno["existencia_baja"] = "true"
