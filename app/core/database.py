@@ -249,6 +249,10 @@ def init_db():
         """,
         """
         ALTER TABLE sales
+        ADD COLUMN IF NOT EXISTS is_sample BOOLEAN NOT NULL DEFAULT FALSE
+        """,
+        """
+        ALTER TABLE sales
         ADD COLUMN IF NOT EXISTS product_description VARCHAR(200)
         """,
         """
