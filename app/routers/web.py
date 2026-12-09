@@ -794,6 +794,326 @@ def mostrar_inventario(
         )
     )
 
+@router.get("/muestras/asignar")
+def mostrar_asignacion_muestras(
+    request: Request,
+    bodega_id: int = None,
+    asignadas: int = 0,
+    base_repo: CatalogRepositoryPort = Depends(get_catalog_repo),
+    usuario=Depends(administrador_actual),
+):
+    bodegas = base_repo.execute_query(
+        """
+        SELECT id, code, description
+        FROM branches
+        WHERE branch_type = 'bodega' AND state_id = 1
+        ORDER BY code
+        """,
+        fetch=True,
+    ) or []
+    puestos = base_repo.execute_query(
+        """
+        SELECT id, code, description
+        FROM branches
+        WHERE branch_type = 'venta' AND state_id = 1
+        ORDER BY code
+        """,
+        fetch=True,
+    ) or []
+    if not bodegas:
+        raise HTTPException(status_code=409, detail="No hay bodegas activas.")
+    if not puestos:
+        raise HTTPException(status_code=409, detail="No hay puestos de venta activos.")
+
+    bodega_predeterminada = next(
+        (bodega[0] for bodega in bodegas if bodega[1] == "MERCADO"),
+        bodegas[0][0],
+    )
+    if bodega_id is None:
+        bodega_id = bodega_predeterminada
+    elif not any(bodega[0] == bodega_id for bodega in bodegas):
+        raise HTTPException(status_code=400, detail="La bodega seleccionada no está activa.")
+
+    productos = base_repo.execute_query(
+        """
+        SELECT bp.id, c.id, c.name, p.code, p.description,
+               s.start_number, s.end_number, colors.id, colors.name
+        FROM base_price bp
+        JOIN products p ON p.id = bp.product_id
+        JOIN companies c ON c.id = p.company_id
+        JOIN sizes s ON s.label = bp.size_label
+        LEFT JOIN product_colors pc ON pc.product_id = p.id
+        LEFT JOIN colors ON colors.id = pc.color_id
+        WHERE bp.state_id = 1 AND p.state_id = 1
+          AND c.state_id = 1 AND s.state_id = 1
+        ORDER BY c.name, p.code, bp.size_label, colors.name
+        """,
+        fetch=True,
+    ) or []
+    opciones = []
+    empresas_filtro = {}
+    existencias_por_producto = {}
+    if productos:
+        existencias_bodega = base_repo.execute_query(
+            """
+            SELECT base_price_id, branch_id, color_id,
+                   size_start, size_end, quantity
+            FROM inventory_stock
+            WHERE branch_id = ANY(%s)
+              AND base_price_id = ANY(%s)
+              AND size_start IS NOT NULL AND size_end IS NOT NULL
+            """,
+            (
+                [bodega[0] for bodega in bodegas],
+                list({producto[0] for producto in productos}),
+            ),
+            fetch=True,
+        ) or []
+        for (
+            base_price_id, branch_stock_id, stock_color_id,
+            stock_size_start, stock_size_end, quantity,
+        ) in existencias_bodega:
+            clave_stock = (
+                base_price_id, stock_color_id, stock_size_start, stock_size_end
+            )
+            existencias_por_producto.setdefault(clave_stock, {})[
+                str(branch_stock_id)
+            ] = quantity
+
+    for (
+        base_price_id, empresa_id, empresa, codigo, descripcion,
+        rango_inicio, rango_fin, color_id, color,
+    ) in productos:
+        empresas_filtro[empresa_id] = empresa
+        rango_valor = f"{rango_inicio}-{rango_fin}"
+        color_valor = str(color_id) if color_id is not None else "sin_color"
+        for size_start, size_end in inventory_size_buckets(rango_inicio, rango_fin):
+            token = "|".join(
+                (
+                    str(base_price_id),
+                    str(color_id) if color_id is not None else "",
+                    str(size_start),
+                    str(size_end),
+                )
+            )
+            talla = (
+                str(size_start)
+                if size_start == size_end
+                else f"{size_start}-{size_end}"
+            )
+            etiqueta = f"{empresa} · {codigo}"
+            if descripcion:
+                etiqueta += f" · {descripcion}"
+            etiqueta += f" · Talla {talla} · {color or 'Sin color'}"
+            opciones.append(
+                {
+                    "token": token,
+                    "etiqueta": etiqueta,
+                    "empresa_id": empresa_id,
+                    "codigo": codigo.casefold(),
+                    "codigo_label": codigo,
+                    "descripcion": (descripcion or "").casefold(),
+                    "descripcion_label": descripcion or "",
+                    "rango": rango_valor,
+                    "color_id": color_valor,
+                    "color_label": color or "Sin color",
+                    "stock_por_bodega": existencias_por_producto.get(
+                        (base_price_id, color_id, size_start, size_end), {}
+                    ),
+                }
+            )
+
+    return HTMLResponse(
+        content=templates.env.get_template("asignar_muestras.html").render(
+            request=request,
+            bodegas=bodegas,
+            puestos=puestos,
+            bodega_seleccionada=bodega_id,
+            opciones=opciones,
+            empresas_filtro=sorted(empresas_filtro.items(), key=lambda item: item[1]),
+            asignadas=asignadas,
+            usuario=usuario,
+            es_admin=True,
+        )
+    )
+
+@router.post("/muestras/asignar")
+def asignar_muestras(
+    bodega_id: int = Form(..., ge=1),
+    puesto_id: int = Form(..., ge=1),
+    referencias: list[str] = Form([]),
+    cantidades: list[str] = Form([]),
+    base_repo: CatalogRepositoryPort = Depends(get_catalog_repo),
+    usuario=Depends(administrador_actual),
+):
+    if len(referencias) != len(cantidades):
+        raise HTTPException(
+            status_code=400,
+            detail="Los productos y las cantidades no coinciden.",
+        )
+
+    items = []
+    for referencia, cantidad_texto in zip(referencias, cantidades):
+        try:
+            base_price_texto, color_texto, inicio_texto, fin_texto = referencia.split("|")
+            base_price_id = int(base_price_texto)
+            color_id = int(color_texto) if color_texto else None
+            size_start = Decimal(inicio_texto)
+            size_end = Decimal(fin_texto)
+            cantidad = int(cantidad_texto)
+        except (ValueError, ArithmeticError):
+            raise HTTPException(
+                status_code=400,
+                detail="Uno de los productos, tallas, colores o cantidades no es válido.",
+            )
+        if (
+            base_price_id < 1
+            or (color_id is not None and color_id < 1)
+            or not size_start.is_finite()
+            or not size_end.is_finite()
+            or size_start < 0
+            or size_end < size_start
+            or cantidad < 1
+        ):
+            raise HTTPException(
+                status_code=400,
+                detail="Cada cantidad debe ser positiva y el producto seleccionado válido.",
+            )
+        items.append((base_price_id, color_id, size_start, size_end, cantidad))
+
+    try:
+        total_asignado = base_repo.asignar_muestras(
+            bodega_id, puesto_id, usuario["id"], items
+        )
+    except ValueError as error:
+        raise HTTPException(status_code=400, detail=str(error))
+
+    return RedirectResponse(
+        url=f"/muestras/asignar?bodega_id={bodega_id}&asignadas={total_asignado}",
+        status_code=303,
+    )
+
+@router.get("/muestras/inventario")
+def mostrar_inventario_muestras(
+    request: Request,
+    sucursal_id: int = None,
+    actualizada: int = 0,
+    operacion: str = "",
+    base_repo: CatalogRepositoryPort = Depends(get_catalog_repo),
+    usuario=Depends(administrador_actual),
+):
+    puestos = base_repo.execute_query(
+        """
+        SELECT id, code, description
+        FROM branches
+        WHERE branch_type = 'venta' AND state_id = 1
+        ORDER BY code
+        """,
+        fetch=True,
+    ) or []
+    bodegas = base_repo.execute_query(
+        """
+        SELECT id, code, description
+        FROM branches
+        WHERE branch_type = 'bodega' AND state_id = 1
+        ORDER BY code
+        """,
+        fetch=True,
+    ) or []
+    if not puestos:
+        raise HTTPException(status_code=409, detail="No hay puestos de venta activos.")
+    if not bodegas:
+        raise HTTPException(status_code=409, detail="No hay bodegas activas.")
+    puesto_predeterminado = next(
+        (puesto[0] for puesto in puestos if puesto[1] == "A"),
+        puestos[0][0],
+    )
+    if sucursal_id is None:
+        sucursal_id = puesto_predeterminado
+    elif not any(puesto[0] == sucursal_id for puesto in puestos):
+        raise HTTPException(status_code=400, detail="El puesto seleccionado no está activo.")
+
+    existencias = base_repo.execute_query(
+        """
+        SELECT stock.base_price_id, company.name, product.code,
+               product.description, stock.color_id, colors.name,
+               stock.size_start, stock.size_end, stock.quantity
+        FROM inventory_stock stock
+        JOIN branches point ON point.id = stock.branch_id
+        JOIN base_price bp ON bp.id = stock.base_price_id
+        JOIN products product ON product.id = bp.product_id
+        JOIN companies company ON company.id = product.company_id
+        LEFT JOIN colors ON colors.id = stock.color_id
+        WHERE point.id = %s
+          AND EXISTS (
+              SELECT 1
+              FROM sample_assignment_items item
+              JOIN sample_assignments assignment
+                ON assignment.id = item.assignment_id
+              WHERE assignment.destination_branch_id = point.id
+                AND item.base_price_id = stock.base_price_id
+                AND item.color_id IS NOT DISTINCT FROM stock.color_id
+                AND item.size_start = stock.size_start
+                AND item.size_end = stock.size_end
+          )
+        ORDER BY company.name, product.code, stock.size_start,
+                 stock.size_end, colors.name
+        """,
+        (sucursal_id,),
+        fetch=True,
+    ) or []
+    return HTMLResponse(
+        content=templates.env.get_template("muestras_inventario.html").render(
+            request=request,
+            puestos=puestos,
+            bodegas=bodegas,
+            sucursal_seleccionada=sucursal_id,
+            existencias=existencias,
+            actualizada=actualizada,
+            operacion=operacion,
+            usuario=usuario,
+            es_admin=True,
+        )
+    )
+
+@router.post("/muestras/inventario/ajustar")
+def ajustar_inventario_muestra(
+    puesto_id: int = Form(..., ge=1),
+    bodega_id: int = Form(..., ge=1),
+    base_price_id: int = Form(..., ge=1),
+    color_texto: str = Form(""),
+    size_start: Decimal = Form(..., ge=0),
+    size_end: Decimal = Form(..., ge=0),
+    cantidad: int = Form(..., gt=0, le=2_147_483_647),
+    operacion: str = Form(...),
+    base_repo: CatalogRepositoryPort = Depends(get_catalog_repo),
+    usuario=Depends(administrador_actual),
+):
+    try:
+        color_id = int(color_texto) if color_texto else None
+    except ValueError:
+        raise HTTPException(status_code=400, detail="El color seleccionado no es válido.")
+    if operacion not in {"disminuir", "devolver"}:
+        raise HTTPException(status_code=400, detail="Seleccione una operación válida.")
+    try:
+        base_repo.ajustar_inventario_muestra(
+            puesto_id, bodega_id, base_price_id, color_id,
+            size_start, size_end, cantidad, operacion,
+        )
+    except ValueError as error:
+        raise HTTPException(status_code=400, detail=str(error))
+    parametros = urlencode(
+        {
+            "sucursal_id": puesto_id,
+            "actualizada": cantidad,
+            "operacion": operacion,
+        }
+    )
+    return RedirectResponse(
+        url=f"/muestras/inventario?{parametros}",
+        status_code=303,
+    )
+
 def _entero_filtro(valor: str, nombre: str) -> int | None:
     if not valor:
         return None

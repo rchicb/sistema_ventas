@@ -194,6 +194,28 @@ def init_db():
         )
         """,
         """
+        CREATE TABLE IF NOT EXISTS sample_assignments (
+            id SERIAL PRIMARY KEY,
+            source_branch_id INT NOT NULL REFERENCES branches(id),
+            destination_branch_id INT NOT NULL REFERENCES branches(id),
+            assigned_by INT NOT NULL REFERENCES app_users(id),
+            created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+        )
+        """,
+        """
+        CREATE TABLE IF NOT EXISTS sample_assignment_items (
+            id SERIAL PRIMARY KEY,
+            assignment_id INT NOT NULL
+                REFERENCES sample_assignments(id) ON DELETE CASCADE,
+            base_price_id INT NOT NULL REFERENCES base_price(id) ON DELETE RESTRICT,
+            color_id INT REFERENCES colors(id) ON DELETE RESTRICT,
+            size_start NUMERIC(5, 2) NOT NULL,
+            size_end NUMERIC(5, 2) NOT NULL,
+            quantity INT NOT NULL CHECK (quantity > 0),
+            CHECK (size_start <= size_end)
+        )
+        """,
+        """
         ALTER TABLE inventory_stock
         ADD COLUMN IF NOT EXISTS size_start NUMERIC(5, 2)
         """,
@@ -491,6 +513,190 @@ def init_db():
                     ON CONFLICT (version) DO NOTHING
                     """,
                     ("inventory_branch_types_v1",),
+                )
+            cursor.execute(
+                "SELECT pg_advisory_xact_lock(hashtext(%s))",
+                ("sample_assignment_stock_v1",),
+            )
+            cursor.execute(
+                "SELECT 1 FROM app_data_migrations WHERE version = %s",
+                ("sample_assignment_stock_v1",),
+            )
+            if not cursor.fetchone():
+                cursor.execute(
+                    """
+                    WITH assigned AS (
+                        SELECT assignment.destination_branch_id AS branch_id,
+                               item.base_price_id, item.color_id,
+                               item.size_start, item.size_end,
+                               SUM(item.quantity)::INT AS quantity,
+                               MIN(assignment.created_at::DATE) AS first_assignment_date
+                        FROM sample_assignment_items item
+                        JOIN sample_assignments assignment
+                          ON assignment.id = item.assignment_id
+                        WHERE item.color_id IS NULL
+                        GROUP BY assignment.destination_branch_id, item.base_price_id,
+                                 item.color_id, item.size_start, item.size_end
+                    ),
+                    sold AS (
+                        SELECT assigned.branch_id, assigned.base_price_id,
+                               assigned.color_id, assigned.size_start, assigned.size_end,
+                               COUNT(sale.id)::INT AS quantity
+                        FROM assigned
+                        JOIN sales sale
+                          ON sale.branch_id = assigned.branch_id
+                         AND sale.base_price_id = assigned.base_price_id
+                         AND sale.color_id IS NOT DISTINCT FROM assigned.color_id
+                         AND (
+                             sale.number_sold BETWEEN assigned.size_start AND assigned.size_end
+                             OR (
+                                 assigned.size_start = 30
+                                 AND assigned.size_end = 34
+                                 AND sale.number_sold = 35
+                             )
+                         )
+                         AND sale.created_at >= assigned.first_assignment_date
+                        WHERE sale.is_sample = TRUE
+                          AND sale.inventory_deducted = FALSE
+                        GROUP BY assigned.branch_id, assigned.base_price_id,
+                                 assigned.color_id, assigned.size_start, assigned.size_end
+                    )
+                    INSERT INTO inventory_stock (
+                        base_price_id, branch_id, color_id,
+                        size_start, size_end, quantity
+                    )
+                    SELECT assigned.base_price_id, assigned.branch_id,
+                           assigned.color_id, assigned.size_start, assigned.size_end,
+                           GREATEST(0, assigned.quantity - COALESCE(sold.quantity, 0))
+                    FROM assigned
+                    LEFT JOIN sold
+                      ON sold.branch_id = assigned.branch_id
+                     AND sold.base_price_id = assigned.base_price_id
+                     AND sold.color_id IS NOT DISTINCT FROM assigned.color_id
+                     AND sold.size_start = assigned.size_start
+                     AND sold.size_end = assigned.size_end
+                    ON CONFLICT (branch_id, base_price_id, size_start, size_end)
+                    WHERE color_id IS NULL
+                      AND size_start IS NOT NULL AND size_end IS NOT NULL
+                    DO UPDATE SET
+                        quantity = inventory_stock.quantity + EXCLUDED.quantity
+                    """
+                )
+                cursor.execute(
+                    """
+                    WITH assigned AS (
+                        SELECT assignment.destination_branch_id AS branch_id,
+                               item.base_price_id, item.color_id,
+                               item.size_start, item.size_end,
+                               SUM(item.quantity)::INT AS quantity,
+                               MIN(assignment.created_at::DATE) AS first_assignment_date
+                        FROM sample_assignment_items item
+                        JOIN sample_assignments assignment
+                          ON assignment.id = item.assignment_id
+                        WHERE item.color_id IS NOT NULL
+                        GROUP BY assignment.destination_branch_id, item.base_price_id,
+                                 item.color_id, item.size_start, item.size_end
+                    ),
+                    sold AS (
+                        SELECT assigned.branch_id, assigned.base_price_id,
+                               assigned.color_id, assigned.size_start, assigned.size_end,
+                               COUNT(sale.id)::INT AS quantity
+                        FROM assigned
+                        JOIN sales sale
+                          ON sale.branch_id = assigned.branch_id
+                         AND sale.base_price_id = assigned.base_price_id
+                         AND sale.color_id IS NOT DISTINCT FROM assigned.color_id
+                         AND (
+                             sale.number_sold BETWEEN assigned.size_start AND assigned.size_end
+                             OR (
+                                 assigned.size_start = 30
+                                 AND assigned.size_end = 34
+                                 AND sale.number_sold = 35
+                             )
+                         )
+                         AND sale.created_at >= assigned.first_assignment_date
+                        WHERE sale.is_sample = TRUE
+                          AND sale.inventory_deducted = FALSE
+                        GROUP BY assigned.branch_id, assigned.base_price_id,
+                                 assigned.color_id, assigned.size_start, assigned.size_end
+                    )
+                    INSERT INTO inventory_stock (
+                        base_price_id, branch_id, color_id,
+                        size_start, size_end, quantity
+                    )
+                    SELECT assigned.base_price_id, assigned.branch_id,
+                           assigned.color_id, assigned.size_start, assigned.size_end,
+                           GREATEST(0, assigned.quantity - COALESCE(sold.quantity, 0))
+                    FROM assigned
+                    LEFT JOIN sold
+                      ON sold.branch_id = assigned.branch_id
+                     AND sold.base_price_id = assigned.base_price_id
+                     AND sold.color_id IS NOT DISTINCT FROM assigned.color_id
+                     AND sold.size_start = assigned.size_start
+                     AND sold.size_end = assigned.size_end
+                    ON CONFLICT (
+                        branch_id, base_price_id, color_id, size_start, size_end
+                    )
+                    WHERE color_id IS NOT NULL
+                      AND size_start IS NOT NULL AND size_end IS NOT NULL
+                    DO UPDATE SET
+                        quantity = inventory_stock.quantity + EXCLUDED.quantity
+                    """
+                )
+                cursor.execute(
+                    """
+                    WITH assigned AS (
+                        SELECT assignment.destination_branch_id AS branch_id,
+                               item.base_price_id, item.color_id,
+                               item.size_start, item.size_end,
+                               SUM(item.quantity)::INT AS quantity,
+                               MIN(assignment.created_at::DATE) AS first_assignment_date
+                        FROM sample_assignment_items item
+                        JOIN sample_assignments assignment
+                          ON assignment.id = item.assignment_id
+                        GROUP BY assignment.destination_branch_id, item.base_price_id,
+                                 item.color_id, item.size_start, item.size_end
+                    ),
+                    historical_sales AS (
+                        SELECT sale.id,
+                               ROW_NUMBER() OVER (
+                                   PARTITION BY assigned.branch_id, assigned.base_price_id,
+                                                assigned.color_id, assigned.size_start,
+                                                assigned.size_end
+                                   ORDER BY sale.created_at, sale.id
+                               ) AS sale_number,
+                               assigned.quantity
+                        FROM assigned
+                        JOIN sales sale
+                          ON sale.branch_id = assigned.branch_id
+                         AND sale.base_price_id = assigned.base_price_id
+                         AND sale.color_id IS NOT DISTINCT FROM assigned.color_id
+                         AND (
+                             sale.number_sold BETWEEN assigned.size_start AND assigned.size_end
+                             OR (
+                                 assigned.size_start = 30
+                                 AND assigned.size_end = 34
+                                 AND sale.number_sold = 35
+                             )
+                         )
+                         AND sale.created_at >= assigned.first_assignment_date
+                        WHERE sale.is_sample = TRUE
+                          AND sale.inventory_deducted = FALSE
+                    )
+                    UPDATE sales sale
+                    SET inventory_deducted = TRUE
+                    FROM historical_sales
+                    WHERE sale.id = historical_sales.id
+                      AND historical_sales.sale_number <= historical_sales.quantity
+                    """
+                )
+                cursor.execute(
+                    """
+                    INSERT INTO app_data_migrations (version)
+                    VALUES (%s)
+                    ON CONFLICT (version) DO NOTHING
+                    """,
+                    ("sample_assignment_stock_v1",),
                 )
             sizes_base = [
                 ('A', 20, 26), ('B', 27, 32), ('C', 33, 36), ('D', 37, 43),

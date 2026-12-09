@@ -430,6 +430,238 @@ class CatalogRepository(BaseRepository):
         finally:
             db_pool.put_connection(conn)
 
+    def asignar_muestras(
+        self,
+        bodega_id: int,
+        puesto_id: int,
+        usuario_id: int,
+        items: list[tuple[int, int | None, Decimal, Decimal, int]],
+    ) -> int:
+        if not items:
+            raise ValueError("Agregue al menos un producto para asignar.")
+        for base_price_id, color_id, size_start, size_end, cantidad in items:
+            if (
+                base_price_id < 1
+                or (color_id is not None and color_id < 1)
+                or not size_start.is_finite()
+                or not size_end.is_finite()
+                or size_start < 0
+                or size_end < size_start
+                or cantidad < 1
+                or cantidad > 2_147_483_647
+            ):
+                raise ValueError("El producto, talla, color o cantidad no es válido.")
+        claves = {
+            (base_price_id, color_id, size_start, size_end)
+            for base_price_id, color_id, size_start, size_end, _ in items
+        }
+        if len(claves) != len(items):
+            raise ValueError("No se puede asignar dos veces el mismo producto, talla y color.")
+
+        conn = db_pool.get_connection()
+        try:
+            with conn.cursor() as cursor:
+                cursor.execute(
+                    """
+                    SELECT id FROM branches
+                    WHERE id = %s AND branch_type = 'bodega' AND state_id = 1
+                    FOR SHARE
+                    """,
+                    (bodega_id,),
+                )
+                if not cursor.fetchone():
+                    raise ValueError("La bodega seleccionada no está activa.")
+                cursor.execute(
+                    """
+                    SELECT id FROM branches
+                    WHERE id = %s AND branch_type = 'venta' AND state_id = 1
+                    FOR SHARE
+                    """,
+                    (puesto_id,),
+                )
+                if not cursor.fetchone():
+                    raise ValueError("El puesto seleccionado no está activo.")
+                cursor.execute(
+                    """
+                    INSERT INTO sample_assignments (
+                        source_branch_id, destination_branch_id, assigned_by
+                    )
+                    VALUES (%s, %s, %s)
+                    RETURNING id
+                    """,
+                    (bodega_id, puesto_id, usuario_id),
+                )
+                assignment_id = cursor.fetchone()[0]
+
+                for base_price_id, color_id, size_start, size_end, cantidad in sorted(
+                    items,
+                    key=lambda item: (
+                        item[0], item[1] or 0, item[2], item[3]
+                    ),
+                ):
+                    self._validar_talla_inventario(
+                        cursor, base_price_id, bodega_id, color_id,
+                        size_start, size_end,
+                    )
+                    cursor.execute(
+                        """
+                        SELECT id, quantity
+                        FROM inventory_stock
+                        WHERE base_price_id = %s
+                          AND branch_id = %s
+                          AND color_id IS NOT DISTINCT FROM %s
+                          AND size_start = %s AND size_end = %s
+                        FOR UPDATE
+                        """,
+                        (base_price_id, bodega_id, color_id, size_start, size_end),
+                    )
+                    existencia = cursor.fetchone()
+                    cantidad_disponible = existencia[1] if existencia else 0
+                    if cantidad_disponible < cantidad:
+                        raise ValueError(
+                            f"Existencia insuficiente para el producto {base_price_id}, "
+                            f"talla {size_start}-{size_end}: se solicitaron {cantidad} "
+                            f"y hay {cantidad_disponible}."
+                        )
+                    cursor.execute(
+                        """
+                        UPDATE inventory_stock
+                        SET quantity = quantity - %s
+                        WHERE id = %s
+                        """,
+                        (cantidad, existencia[0]),
+                    )
+                    self._agregar_existencias_a_talla(
+                        cursor, base_price_id, puesto_id, color_id,
+                        size_start, size_end, cantidad,
+                    )
+                    cursor.execute(
+                        """
+                        INSERT INTO sample_assignment_items (
+                            assignment_id, base_price_id, color_id,
+                            size_start, size_end, quantity
+                        )
+                        VALUES (%s, %s, %s, %s, %s, %s)
+                        """,
+                        (
+                            assignment_id, base_price_id, color_id,
+                            size_start, size_end, cantidad,
+                        ),
+                    )
+
+            conn.commit()
+            return sum(cantidad for _, _, _, _, cantidad in items)
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            db_pool.put_connection(conn)
+
+    def ajustar_inventario_muestra(
+        self,
+        puesto_id: int,
+        bodega_id: int,
+        base_price_id: int,
+        color_id: int | None,
+        size_start: Decimal,
+        size_end: Decimal,
+        cantidad: int,
+        operacion: str,
+    ) -> int:
+        if operacion not in {"disminuir", "devolver"}:
+            raise ValueError("Seleccione una operación válida.")
+        if (
+            base_price_id < 1
+            or (color_id is not None and color_id < 1)
+            or not size_start.is_finite()
+            or not size_end.is_finite()
+            or size_start < 0
+            or size_end < size_start
+            or cantidad < 1
+            or cantidad > 2_147_483_647
+        ):
+            raise ValueError("El producto, talla, color o cantidad no es válido.")
+
+        conn = db_pool.get_connection()
+        try:
+            with conn.cursor() as cursor:
+                cursor.execute(
+                    """
+                    SELECT id FROM branches
+                    WHERE id = %s AND branch_type = 'venta' AND state_id = 1
+                    FOR SHARE
+                    """,
+                    (puesto_id,),
+                )
+                if not cursor.fetchone():
+                    raise ValueError("El puesto seleccionado no está activo.")
+                cursor.execute(
+                    """
+                    SELECT id FROM branches
+                    WHERE id = %s AND branch_type = 'bodega' AND state_id = 1
+                    FOR SHARE
+                    """,
+                    (bodega_id,),
+                )
+                if not cursor.fetchone():
+                    raise ValueError("La bodega seleccionada no está activa.")
+                cursor.execute(
+                    """
+                    SELECT 1
+                    FROM sample_assignment_items item
+                    JOIN sample_assignments assignment
+                      ON assignment.id = item.assignment_id
+                    WHERE assignment.destination_branch_id = %s
+                      AND item.base_price_id = %s
+                      AND item.color_id IS NOT DISTINCT FROM %s
+                      AND item.size_start = %s AND item.size_end = %s
+                    LIMIT 1
+                    """,
+                    (puesto_id, base_price_id, color_id, size_start, size_end),
+                )
+                if not cursor.fetchone():
+                    raise ValueError("El producto no está asignado a este puesto.")
+                cursor.execute(
+                    """
+                    SELECT id, quantity
+                    FROM inventory_stock
+                    WHERE branch_id = %s AND base_price_id = %s
+                      AND color_id IS NOT DISTINCT FROM %s
+                      AND size_start = %s AND size_end = %s
+                    FOR UPDATE
+                    """,
+                    (puesto_id, base_price_id, color_id, size_start, size_end),
+                )
+                existencia = cursor.fetchone()
+                cantidad_disponible = existencia[1] if existencia else 0
+                if cantidad_disponible < cantidad:
+                    raise ValueError(
+                        f"Solo hay {cantidad_disponible} par(es) disponibles en el puesto."
+                    )
+                cursor.execute(
+                    """
+                    UPDATE inventory_stock
+                    SET quantity = quantity - %s
+                    WHERE id = %s
+                    RETURNING quantity
+                    """,
+                    (cantidad, existencia[0]),
+                )
+                cantidad_restante = cursor.fetchone()[0]
+                if operacion == "devolver":
+                    self._agregar_existencias_a_talla(
+                        cursor, base_price_id, bodega_id, color_id,
+                        size_start, size_end, cantidad,
+                    )
+
+            conn.commit()
+            return cantidad_restante
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            db_pool.put_connection(conn)
+
     def guardar_producto_duplicado(
         self,
         company_id: int,

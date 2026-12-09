@@ -1,0 +1,139 @@
+{% set active_page = "muestras-inventario" %}
+{% extends "base.html" %}
+
+{% block title %}Muestras en puestos{% endblock %}
+{% block extra_head %}
+    <link href="/static/mobile-forms.css" rel="stylesheet">
+{% endblock %}
+{% block content %}
+    <main class="container mb-5">
+        <div class="card shadow-sm mb-4">
+            <div class="card-header bg-white d-flex flex-wrap justify-content-between align-items-center gap-2">
+                <div>
+                    <h5 class="mb-1">Muestras asignadas a puestos</h5>
+                    <small class="text-muted">
+                        Consulte las existencias actuales y disminuya o devuelva pares a una bodega.
+                    </small>
+                </div>
+                <a class="btn btn-outline-primary" href="/muestras/asignar">
+                    Asignar muestras
+                </a>
+            </div>
+            <div class="card-body">
+                {% if actualizada and operacion == "disminuir" %}
+                <div class="alert alert-success" role="status">
+                    Se disminuyeron {{ actualizada }} par(es) del puesto.
+                </div>
+                {% elif actualizada and operacion == "devolver" %}
+                <div class="alert alert-success" role="status">
+                    Se devolvieron {{ actualizada }} par(es) a la bodega seleccionada.
+                </div>
+                {% endif %}
+                <form action="/muestras/inventario" method="GET" class="row g-2 align-items-end">
+                    <div class="col-12 col-md-8">
+                        <label for="puesto-filtro" class="form-label">Punto de venta</label>
+                        <select id="puesto-filtro" name="sucursal_id" class="form-select" required>
+                            {% for puesto in puestos %}
+                            <option value="{{ puesto[0] }}"
+                                    {% if puesto[0] == sucursal_seleccionada %}selected{% endif %}>
+                                {{ puesto[1] }} - {{ puesto[2] }}
+                            </option>
+                            {% endfor %}
+                        </select>
+                    </div>
+                    <div class="col-12 col-md-4 d-grid">
+                        <button type="submit" class="btn btn-outline-primary">Ver existencias</button>
+                    </div>
+                </form>
+            </div>
+        </div>
+
+        <div class="card shadow-sm">
+            <div class="card-header bg-white">
+                Productos asignados
+                <small class="d-block text-muted">
+                    {{ existencias|length }} producto(s), talla(s) y color(es).
+                </small>
+            </div>
+            <div class="card-body">
+                <div class="table-responsive">
+                    <table class="table table-striped align-middle">
+                        <thead>
+                            <tr>
+                                <th>Empresa y producto</th>
+                                <th>Talla</th>
+                                <th>Color</th>
+                                <th>Stock del puesto</th>
+                                <th>Modificar existencias</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            {% for item in existencias %}
+                            <tr>
+                                <td>
+                                    {{ item[1] }} · {{ item[2] }}
+                                    {% if item[3] %}<small class="d-block text-muted">{{ item[3] }}</small>{% endif %}
+                                </td>
+                                <td>
+                                    {% if item[6] == item[7] %}
+                                    {{ item[6] }}
+                                    {% else %}
+                                    {{ item[6] }}–{{ item[7] }}
+                                    {% endif %}
+                                </td>
+                                <td>{{ item[5] or "Sin color" }}</td>
+                                <td class="text-center">
+                                    <span class="badge {% if item[8] == 0 %}bg-secondary{% else %}bg-primary{% endif %}">
+                                        {{ item[8] }} par(es)
+                                    </span>
+                                </td>
+                                <td>
+                                    {% if item[8] > 0 %}
+                                    <form action="/muestras/inventario/ajustar" method="POST"
+                                          class="d-flex flex-column gap-2">
+                                        <input type="hidden" name="puesto_id" value="{{ sucursal_seleccionada }}">
+                                        <input type="hidden" name="base_price_id" value="{{ item[0] }}">
+                                        <input type="hidden" name="color_texto" value="{{ item[4] or '' }}">
+                                        <input type="hidden" name="size_start" value="{{ item[6] }}">
+                                        <input type="hidden" name="size_end" value="{{ item[7] }}">
+                                        <select name="operacion" class="form-select form-select-sm"
+                                                aria-label="Operación para {{ item[2] }}" required>
+                                            <option value="disminuir">Disminuir del puesto</option>
+                                            <option value="devolver">Devolver a bodega</option>
+                                        </select>
+                                        <select name="bodega_id" class="form-select form-select-sm"
+                                                aria-label="Bodega destino para {{ item[2] }}" required>
+                                            {% for bodega in bodegas %}
+                                            <option value="{{ bodega[0] }}"
+                                                    {% if bodega[1] == "MERCADO" %}selected{% endif %}>
+                                                {{ bodega[1] }} - {{ bodega[2] }}
+                                            </option>
+                                            {% endfor %}
+                                        </select>
+                                        <div class="input-group input-group-sm">
+                                            <input name="cantidad" type="number" min="1"
+                                                   max="{{ item[8] }}" step="1"
+                                                   class="form-control" value="1" required
+                                                   aria-label="Cantidad a disminuir o devolver para {{ item[2] }}">
+                                            <button type="submit" class="btn btn-warning">Aplicar</button>
+                                        </div>
+                                    </form>
+                                    {% else %}
+                                    <span class="text-muted">Sin existencias para modificar</span>
+                                    {% endif %}
+                                </td>
+                            </tr>
+                            {% else %}
+                            <tr>
+                                <td colspan="5" class="text-center text-muted py-4">
+                                    No hay muestras asignadas a este puesto.
+                                </td>
+                            </tr>
+                            {% endfor %}
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+        </div>
+    </main>
+{% endblock %}
