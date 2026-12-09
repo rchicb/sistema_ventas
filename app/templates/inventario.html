@@ -12,12 +12,18 @@
                 <div>
                     <h5 class="mb-1">Inventario de pares</h5>
                     <small class="text-muted">
-                        Las existencias se controlan por bodega, producto, talla y color. Cada venta descuenta un par solo si hay existencia.
+                        El inventario se controla por bodega, producto, talla y color. Las muestras asignadas se controlan desde su punto de venta.
                     </small>
                 </div>
                 <a class="btn btn-outline-success"
                    href="/inventario/reporte?sucursal_id={{ sucursal_seleccionada }}{% if empresa_seleccionada %}&amp;empresa_id={{ empresa_seleccionada }}{% endif %}">
                     Ver reporte de inventario
+                </a>
+                <a class="btn btn-outline-primary" href="/muestras/asignar">
+                    Asignar muestras
+                </a>
+                <a class="btn btn-outline-secondary" href="/muestras/inventario">
+                    Muestras en puestos
                 </a>
             </div>
             <div class="card-body">

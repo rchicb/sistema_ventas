@@ -49,6 +49,26 @@ class CatalogRepositoryPort(QueryRepository, Protocol):
         cantidad: int,
     ) -> int: ...
 
+    def asignar_muestras(
+        self,
+        bodega_id: int,
+        puesto_id: int,
+        usuario_id: int,
+        items: list[tuple[int, int | None, Decimal, Decimal, int]],
+    ) -> int: ...
+
+    def ajustar_inventario_muestra(
+        self,
+        puesto_id: int,
+        bodega_id: int,
+        base_price_id: int,
+        color_id: int | None,
+        size_start: Decimal,
+        size_end: Decimal,
+        cantidad: int,
+        operacion: str,
+    ) -> int: ...
+
     def guardar_producto_duplicado(
         self,
         company_id: int,
