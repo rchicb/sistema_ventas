@@ -1,0 +1,400 @@
+{% set active_page = "muestras" %}
+{% extends "base.html" %}
+
+{% block title %}Asignar muestras{% endblock %}
+{% block extra_head %}
+    <link href="/static/mobile-forms.css" rel="stylesheet">
+{% endblock %}
+{% block content %}
+    <main class="container mb-5">
+        <div class="row justify-content-center">
+            <div class="col-12 col-xl-10">
+                <div class="card shadow-sm">
+                    <div class="card-header bg-primary text-white">
+                        <h5 class="mb-0">Asignar muestras a un puesto</h5>
+                    </div>
+                    <div class="card-body">
+                        {% if asignadas %}
+                        <div class="alert alert-success" role="status">
+                            Se asignaron {{ asignadas }} par(es). Se actualizaron las existencias de la bodega y del puesto.
+                        </div>
+                        {% endif %}
+                        <p class="text-muted">
+                            Agregue todos los productos y cantidades de esta asignación. Si falta existencia para
+                            cualquier producto, no se aplicará ningún descuento.
+                        </p>
+                        <form action="/muestras/asignar" method="POST">
+                            <div class="row g-3 mb-4">
+                                <div class="col-12 col-md-6">
+                                    <label for="bodega_id" class="form-label">Descontar de la bodega</label>
+                                    <select id="bodega_id" name="bodega_id" class="form-select" required>
+                                        {% for bodega in bodegas %}
+                                        <option value="{{ bodega[0] }}"
+                                                {% if bodega[0] == bodega_seleccionada %}selected{% endif %}>
+                                            {{ bodega[1] }} - {{ bodega[2] }}
+                                        </option>
+                                        {% endfor %}
+                                    </select>
+                                </div>
+                                <div class="col-12 col-md-6">
+                                    <label for="puesto_id" class="form-label">Puesto que recibirá las muestras</label>
+                                    <select id="puesto_id" name="puesto_id" class="form-select" required>
+                                        <option value="">Seleccione un puesto</option>
+                                        {% for puesto in puestos %}
+                                        <option value="{{ puesto[0] }}">
+                                            {{ puesto[1] }} - {{ puesto[2] }}
+                                        </option>
+                                        {% endfor %}
+                                    </select>
+                                </div>
+                            </div>
+
+                            <h6 class="mb-2">Filtrar productos</h6>
+                            <div class="row g-2 mb-2">
+                                <div class="col-12 col-sm-6 col-lg-3">
+                                    <label for="filtro-empresa" class="form-label">Empresa</label>
+                                    <select id="filtro-empresa" class="form-select">
+                                        <option value="">Todas</option>
+                                        {% for empresa_id, empresa in empresas_filtro %}
+                                        <option value="{{ empresa_id }}">{{ empresa }}</option>
+                                        {% endfor %}
+                                    </select>
+                                </div>
+                                <div class="col-12 col-sm-6 col-lg-3">
+                                    <label for="filtro-codigo" class="form-label">Código de empresa</label>
+                                    <select id="filtro-codigo" class="form-select">
+                                        <option value="">Todos los códigos</option>
+                                    </select>
+                                </div>
+                                <div class="col-12 col-sm-6 col-lg-3">
+                                    <label for="busqueda-codigo" class="form-label">Buscar por código</label>
+                                    <input id="busqueda-codigo" type="search" class="form-control"
+                                           placeholder="Escriba un código" autocomplete="off">
+                                </div>
+                                <div class="col-12 col-sm-6 col-lg-3">
+                                    <label for="filtro-descripcion" class="form-label">Descripción seleccionada</label>
+                                    <select id="filtro-descripcion" class="form-select">
+                                        <option value="">Todas las descripciones</option>
+                                    </select>
+                                </div>
+                            </div>
+                            <div class="row g-2 mb-2">
+                                <div class="col-12 col-sm-6 col-lg-4">
+                                    <label for="busqueda-descripcion" class="form-label">Buscar por descripción</label>
+                                    <input id="busqueda-descripcion" type="search" class="form-control"
+                                           placeholder="Escriba una descripción" autocomplete="off">
+                                </div>
+                                <div class="col-12 col-sm-6 col-lg-4">
+                                    <label for="filtro-rango" class="form-label">Rango de talla</label>
+                                    <select id="filtro-rango" class="form-select">
+                                        <option value="">Todos los rangos</option>
+                                    </select>
+                                </div>
+                                <div class="col-12 col-sm-6 col-lg-4">
+                                    <label for="filtro-color" class="form-label">Color</label>
+                                    <select id="filtro-color" class="form-select">
+                                        <option value="">Todos los colores</option>
+                                    </select>
+                                </div>
+                            </div>
+                            <small class="form-text text-muted d-block mb-3">
+                                Los filtros se combinan y solo mostrarán productos que coincidan.
+                            </small>
+
+                            <div class="row g-2 align-items-end mb-4">
+                                <div class="col-12 col-md-9">
+                                    <label for="producto-disponible" class="form-label">
+                                        Producto, talla y color
+                                    </label>
+                                    <select id="producto-disponible" class="form-select">
+                                        <option value="">Seleccione un producto filtrado</option>
+                                    </select>
+                                </div>
+                                <div class="col-12 col-md-3 d-grid">
+                                    <button id="agregar-producto" type="button"
+                                            class="btn btn-outline-primary" disabled>
+                                        Agregar a la lista
+                                    </button>
+                                </div>
+                            </div>
+                            <small id="resultado-filtro" class="form-text text-muted d-block mb-3"
+                                   aria-live="polite"></small>
+
+                            <h6 class="mb-2">Productos para asignar</h6>
+                            <div id="lista-asignacion" class="d-flex flex-column gap-3"></div>
+                            <div id="lista-vacia" class="text-muted border rounded p-3">
+                                Aún no se han agregado productos a la lista.
+                            </div>
+                            {% if not opciones %}
+                            <div class="alert alert-warning mt-3 mb-0">
+                                No hay productos activos disponibles para asignar.
+                            </div>
+                            {% endif %}
+                            <div class="d-flex flex-wrap gap-2 mt-4">
+                                <button id="guardar-asignacion" type="submit" class="btn btn-primary" disabled>
+                                    Asignar muestras
+                                </button>
+                                <a href="/muestras/inventario" class="btn btn-outline-primary">
+                                    Ver muestras en puestos
+                                </a>
+                                <a href="/inventario" class="btn btn-outline-secondary">Volver al inventario</a>
+                            </div>
+                        </form>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </main>
+    <template id="opciones-producto-template">
+        {% for opcion in opciones %}
+        <option value="{{ opcion.token }}"
+                data-empresa="{{ opcion.empresa_id }}"
+                data-codigo="{{ opcion.codigo }}"
+                data-codigo-label="{{ opcion.codigo_label }}"
+                data-descripcion="{{ opcion.descripcion }}"
+                data-descripcion-label="{{ opcion.descripcion_label }}"
+                data-rango="{{ opcion.rango }}"
+                data-color="{{ opcion.color_id }}"
+                data-color-label="{{ opcion.color_label }}"
+                data-stock-por-bodega='{{ opcion.stock_por_bodega | tojson }}'>
+            {{ opcion.etiqueta }}
+        </option>
+        {% endfor %}
+    </template>
+    <template id="fila-asignacion-template">
+        <div class="row g-2 align-items-end border rounded p-3 mx-0 fila-muestra">
+            <input type="hidden" name="referencias">
+            <div class="col-12 col-md-8">
+                <span class="form-label d-block">Producto, talla y color</span>
+                <span data-producto-etiqueta></span>
+                <small class="d-block text-muted" data-stock-disponible></small>
+            </div>
+            <div class="col-8 col-md-3">
+                <label class="form-label">Cantidad</label>
+                <input name="cantidades" type="number" min="1" max="2147483647" step="1"
+                       class="form-control" value="1" required>
+            </div>
+            <div class="col-4 col-md-1 d-grid">
+                <button type="button" class="btn btn-outline-danger" data-remove-row
+                        aria-label="Quitar producto">Quitar</button>
+            </div>
+        </div>
+    </template>
+{% endblock %}
+{% block scripts %}
+    <script>
+        const listaAsignacion = document.getElementById("lista-asignacion");
+        const listaVacia = document.getElementById("lista-vacia");
+        const plantillaFila = document.getElementById("fila-asignacion-template");
+        const opcionesProducto = Array.from(
+            document.getElementById("opciones-producto-template")
+                .content.querySelectorAll("option")
+        );
+        const productoDisponible = document.getElementById("producto-disponible");
+        const bodegaSeleccionada = document.getElementById("bodega_id");
+        const botonAgregar = document.getElementById("agregar-producto");
+        const botonGuardar = document.getElementById("guardar-asignacion");
+        const resultadoFiltro = document.getElementById("resultado-filtro");
+        const filtros = {
+            empresa: document.getElementById("filtro-empresa"),
+            codigo: document.getElementById("filtro-codigo"),
+            busquedaCodigo: document.getElementById("busqueda-codigo"),
+            descripcion: document.getElementById("filtro-descripcion"),
+            busquedaDescripcion: document.getElementById("busqueda-descripcion"),
+            rango: document.getElementById("filtro-rango"),
+            color: document.getElementById("filtro-color")
+        };
+        const opcionesPorReferencia = new Map(
+            opcionesProducto.map(opcion => [opcion.value, opcion])
+        );
+
+        function valoresUnicos(opciones, valorKey, etiquetaKey) {
+            const valores = new Map();
+            opciones.forEach(opcion => {
+                const valor = opcion.dataset[valorKey];
+                if (valor && !valores.has(valor)) {
+                    valores.set(valor, opcion.dataset[etiquetaKey]);
+                }
+            });
+            return Array.from(valores, ([value, label]) => ({value, label}));
+        }
+
+        function actualizarSelector(selector, opciones, textoInicial) {
+            const valorActual = selector.value;
+            const placeholder = document.createElement("option");
+            placeholder.value = "";
+            placeholder.textContent = textoInicial;
+            selector.replaceChildren(
+                placeholder,
+                ...opciones.map(opcion => {
+                    const elemento = document.createElement("option");
+                    elemento.value = opcion.value;
+                    elemento.textContent = opcion.label;
+                    return elemento;
+                })
+            );
+            selector.value = opciones.some(opcion => opcion.value === valorActual)
+                ? valorActual
+                : "";
+            selector.disabled = opciones.length === 0;
+        }
+
+        function opcionesPorTextoYEmpresa() {
+            const textoCodigo = filtros.busquedaCodigo.value.trim().toLocaleLowerCase();
+            const textoDescripcion =
+                filtros.busquedaDescripcion.value.trim().toLocaleLowerCase();
+            return opcionesProducto.filter(opcion =>
+                (!filtros.empresa.value
+                    || opcion.dataset.empresa === filtros.empresa.value)
+                && (!textoCodigo || opcion.dataset.codigo.includes(textoCodigo))
+                && (!textoDescripcion
+                    || opcion.dataset.descripcion.includes(textoDescripcion))
+            );
+        }
+
+        function actualizarFiltrosDependientes() {
+            const opcionesBase = opcionesPorTextoYEmpresa();
+            actualizarSelector(
+                filtros.codigo,
+                valoresUnicos(opcionesBase, "codigo", "codigoLabel"),
+                "Todos los códigos"
+            );
+
+            const opcionesCodigo = opcionesBase.filter(opcion =>
+                !filtros.codigo.value || opcion.dataset.codigo === filtros.codigo.value
+            );
+            actualizarSelector(
+                filtros.descripcion,
+                valoresUnicos(opcionesCodigo, "descripcion", "descripcionLabel"),
+                "Todas las descripciones"
+            );
+
+            const opcionesDescripcion = opcionesCodigo.filter(opcion =>
+                !filtros.descripcion.value
+                    || opcion.dataset.descripcion === filtros.descripcion.value
+            );
+            actualizarSelector(
+                filtros.rango,
+                valoresUnicos(opcionesDescripcion, "rango", "rango"),
+                "Todos los rangos"
+            );
+
+            const opcionesRango = opcionesDescripcion.filter(opcion =>
+                !filtros.rango.value || opcion.dataset.rango === filtros.rango.value
+            );
+            actualizarSelector(
+                filtros.color,
+                valoresUnicos(opcionesRango, "color", "colorLabel"),
+                "Todos los colores"
+            );
+
+            return opcionesRango.filter(opcion =>
+                !filtros.color.value || opcion.dataset.color === filtros.color.value
+            );
+        }
+
+        function actualizarProductosDisponibles() {
+            const opcionesFiltradas = actualizarFiltrosDependientes();
+            const agregados = new Set(Array.from(
+                listaAsignacion.querySelectorAll('input[name="referencias"]'),
+                input => input.value
+            ));
+            const coincidencias = opcionesFiltradas.filter(
+                opcion => !agregados.has(opcion.value)
+            );
+            const placeholder = document.createElement("option");
+            placeholder.value = "";
+            placeholder.textContent = "Seleccione un producto filtrado";
+            productoDisponible.replaceChildren(
+                placeholder,
+                ...coincidencias.map(opcion => opcion.cloneNode(true))
+            );
+            botonAgregar.disabled = coincidencias.length === 0;
+            resultadoFiltro.textContent = coincidencias.length
+                ? `${coincidencias.length} producto(s) disponible(s) para agregar.`
+                : "No hay productos disponibles que coincidan con los filtros.";
+        }
+
+        function actualizarEstadoLista() {
+            const hayProductos = listaAsignacion.children.length > 0;
+            listaVacia.hidden = hayProductos;
+            botonGuardar.disabled = !hayProductos;
+        }
+
+        function actualizarExistenciasLista() {
+            const bodegaId = bodegaSeleccionada.value;
+            const bodegaNombre =
+                bodegaSeleccionada.selectedOptions[0]?.textContent.trim() || "la bodega";
+            listaAsignacion.querySelectorAll(".fila-muestra").forEach(fila => {
+                const referencia = fila.querySelector('input[name="referencias"]').value;
+                const opcion = opcionesPorReferencia.get(referencia);
+                const stockPorBodega = opcion
+                    ? JSON.parse(opcion.dataset.stockPorBodega || "{}")
+                    : {};
+                const cantidad = stockPorBodega[bodegaId] || 0;
+                fila.querySelector("[data-stock-disponible]").textContent =
+                    `Stock en ${bodegaNombre}: ${cantidad} par(es)`;
+            });
+        }
+
+        botonAgregar.addEventListener("click", function () {
+            const opcion = productoDisponible.selectedOptions[0];
+            if (!opcion || !opcion.value) return;
+
+            const fila = document.importNode(plantillaFila.content, true);
+            fila.querySelector('input[name="referencias"]').value = opcion.value;
+            fila.querySelector("[data-producto-etiqueta]").textContent =
+                opcion.textContent.trim();
+            listaAsignacion.append(fila);
+            productoDisponible.value = "";
+            actualizarProductosDisponibles();
+            actualizarEstadoLista();
+            actualizarExistenciasLista();
+        });
+
+        listaAsignacion.addEventListener("click", function (event) {
+            const boton = event.target.closest("[data-remove-row]");
+            if (!boton) return;
+            boton.closest(".row").remove();
+            actualizarProductosDisponibles();
+            actualizarEstadoLista();
+            actualizarExistenciasLista();
+        });
+
+        filtros.empresa.addEventListener("change", function () {
+            filtros.codigo.value = "";
+            filtros.descripcion.value = "";
+            filtros.rango.value = "";
+            filtros.color.value = "";
+            actualizarProductosDisponibles();
+        });
+        filtros.codigo.addEventListener("change", function () {
+            filtros.descripcion.value = "";
+            filtros.rango.value = "";
+            filtros.color.value = "";
+            actualizarProductosDisponibles();
+        });
+        filtros.descripcion.addEventListener("change", function () {
+            filtros.rango.value = "";
+            filtros.color.value = "";
+            actualizarProductosDisponibles();
+        });
+        [
+            filtros.busquedaCodigo,
+            filtros.busquedaDescripcion,
+            filtros.rango,
+            filtros.color
+        ].forEach(filtro => {
+            filtro.addEventListener("input", actualizarProductosDisponibles);
+            filtro.addEventListener("change", actualizarProductosDisponibles);
+        });
+
+        productoDisponible.addEventListener("change", function () {
+            botonAgregar.disabled = !this.value;
+        });
+        bodegaSeleccionada.addEventListener("change", actualizarExistenciasLista);
+
+        actualizarProductosDisponibles();
+        actualizarEstadoLista();
+    </script>
+{% endblock %}
