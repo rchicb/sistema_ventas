@@ -797,42 +797,64 @@ def mostrar_inventario(
 @router.get("/muestras/asignar")
 def mostrar_asignacion_muestras(
     request: Request,
+    origen_id: int = None,
+    destino_id: int = None,
     bodega_id: int = None,
     asignadas: int = 0,
     base_repo: CatalogRepositoryPort = Depends(get_catalog_repo),
     usuario=Depends(administrador_actual),
 ):
-    bodegas = base_repo.execute_query(
+    ubicaciones = base_repo.execute_query(
         """
-        SELECT id, code, description
+        SELECT id, code, description, branch_type
         FROM branches
-        WHERE branch_type = 'bodega' AND state_id = 1
-        ORDER BY code
+        WHERE branch_type IN ('bodega', 'venta') AND state_id = 1
+        ORDER BY CASE branch_type WHEN 'bodega' THEN 0 ELSE 1 END, code
         """,
         fetch=True,
     ) or []
-    puestos = base_repo.execute_query(
-        """
-        SELECT id, code, description
-        FROM branches
-        WHERE branch_type = 'venta' AND state_id = 1
-        ORDER BY code
-        """,
-        fetch=True,
-    ) or []
+    bodegas = [ubicacion for ubicacion in ubicaciones if ubicacion[3] == "bodega"]
     if not bodegas:
-        raise HTTPException(status_code=409, detail="No hay bodegas activas.")
-    if not puestos:
-        raise HTTPException(status_code=409, detail="No hay puestos de venta activos.")
-
-    bodega_predeterminada = next(
-        (bodega[0] for bodega in bodegas if bodega[1] == "MERCADO"),
-        bodegas[0][0],
-    )
-    if bodega_id is None:
-        bodega_id = bodega_predeterminada
-    elif not any(bodega[0] == bodega_id for bodega in bodegas):
-        raise HTTPException(status_code=400, detail="La bodega seleccionada no está activa.")
+        raise HTTPException(
+            status_code=409,
+            detail="Se necesita al menos una bodega activa para asignar muestras.",
+        )
+    if len(ubicaciones) < 2:
+        raise HTTPException(
+            status_code=409,
+            detail="Se necesita otra ubicación activa para asignar o trasladar productos.",
+        )
+    if origen_id is None:
+        origen_id = bodega_id if bodega_id is not None else next(
+            (
+                bodega[0] for bodega in bodegas
+                if bodega[1] == "MERCADO"
+            ),
+            bodegas[0][0],
+        )
+    bodega_ids = {bodega[0] for bodega in bodegas}
+    if origen_id not in bodega_ids:
+        raise HTTPException(
+            status_code=400,
+            detail="El origen debe ser una bodega activa.",
+        )
+    ubicacion_ids = {ubicacion[0] for ubicacion in ubicaciones}
+    destinos_disponibles = [
+        ubicacion for ubicacion in ubicaciones if ubicacion[0] != origen_id
+    ]
+    if destino_id is None:
+        destino_id = next(
+            (
+                ubicacion[0] for ubicacion in destinos_disponibles
+                if ubicacion[3] == "venta"
+            ),
+            destinos_disponibles[0][0],
+        )
+    elif destino_id not in ubicacion_ids or destino_id == origen_id:
+        raise HTTPException(
+            status_code=400,
+            detail="Seleccione una ubicación de destino activa y diferente del origen.",
+        )
 
     productos = base_repo.execute_query(
         """
@@ -854,7 +876,7 @@ def mostrar_asignacion_muestras(
     empresas_filtro = {}
     existencias_por_producto = {}
     if productos:
-        existencias_bodega = base_repo.execute_query(
+        existencias_por_ubicacion = base_repo.execute_query(
             """
             SELECT base_price_id, branch_id, color_id,
                    size_start, size_end, quantity
@@ -864,7 +886,7 @@ def mostrar_asignacion_muestras(
               AND size_start IS NOT NULL AND size_end IS NOT NULL
             """,
             (
-                [bodega[0] for bodega in bodegas],
+                [ubicacion[0] for ubicacion in ubicaciones],
                 list({producto[0] for producto in productos}),
             ),
             fetch=True,
@@ -872,7 +894,7 @@ def mostrar_asignacion_muestras(
         for (
             base_price_id, branch_stock_id, stock_color_id,
             stock_size_start, stock_size_end, quantity,
-        ) in existencias_bodega:
+        ) in existencias_por_ubicacion:
             clave_stock = (
                 base_price_id, stock_color_id, stock_size_start, stock_size_end
             )
@@ -917,7 +939,7 @@ def mostrar_asignacion_muestras(
                     "rango": rango_valor,
                     "color_id": color_valor,
                     "color_label": color or "Sin color",
-                    "stock_por_bodega": existencias_por_producto.get(
+                    "stock_por_ubicacion": existencias_por_producto.get(
                         (base_price_id, color_id, size_start, size_end), {}
                     ),
                 }
@@ -926,9 +948,10 @@ def mostrar_asignacion_muestras(
     return HTMLResponse(
         content=templates.env.get_template("asignar_muestras.html").render(
             request=request,
+            ubicaciones=ubicaciones,
             bodegas=bodegas,
-            puestos=puestos,
-            bodega_seleccionada=bodega_id,
+            origen_seleccionado=origen_id,
+            destino_seleccionado=destino_id,
             opciones=opciones,
             empresas_filtro=sorted(empresas_filtro.items(), key=lambda item: item[1]),
             asignadas=asignadas,
@@ -939,8 +962,8 @@ def mostrar_asignacion_muestras(
 
 @router.post("/muestras/asignar")
 def asignar_muestras(
-    bodega_id: int = Form(..., ge=1),
-    puesto_id: int = Form(..., ge=1),
+    origen_id: int = Form(..., ge=1),
+    destino_id: int = Form(..., ge=1),
     referencias: list[str] = Form([]),
     cantidades: list[str] = Form([]),
     base_repo: CatalogRepositoryPort = Depends(get_catalog_repo),
@@ -983,19 +1006,27 @@ def asignar_muestras(
 
     try:
         total_asignado = base_repo.asignar_muestras(
-            bodega_id, puesto_id, usuario["id"], items
+            origen_id, destino_id, usuario["id"], items
         )
     except ValueError as error:
         raise HTTPException(status_code=400, detail=str(error))
 
+    parametros = urlencode(
+        {
+            "origen_id": origen_id,
+            "destino_id": destino_id,
+            "asignadas": total_asignado,
+        }
+    )
     return RedirectResponse(
-        url=f"/muestras/asignar?bodega_id={bodega_id}&asignadas={total_asignado}",
+        url=f"/muestras/asignar?{parametros}",
         status_code=303,
     )
 
 @router.get("/muestras/inventario")
 def mostrar_inventario_muestras(
     request: Request,
+    ubicacion_id: int = None,
     sucursal_id: int = None,
     actualizada: int = 0,
     operacion: str = "",
@@ -1004,7 +1035,7 @@ def mostrar_inventario_muestras(
 ):
     puestos = base_repo.execute_query(
         """
-        SELECT id, code, description
+        SELECT id, code, description, branch_type
         FROM branches
         WHERE branch_type = 'venta' AND state_id = 1
         ORDER BY code
@@ -1021,17 +1052,19 @@ def mostrar_inventario_muestras(
         fetch=True,
     ) or []
     if not puestos:
-        raise HTTPException(status_code=409, detail="No hay puestos de venta activos.")
-    if not bodegas:
-        raise HTTPException(status_code=409, detail="No hay bodegas activas.")
+        raise HTTPException(status_code=409, detail="No hay puestos activos.")
     puesto_predeterminado = next(
         (puesto[0] for puesto in puestos if puesto[1] == "A"),
         puestos[0][0],
     )
-    if sucursal_id is None:
-        sucursal_id = puesto_predeterminado
-    elif not any(puesto[0] == sucursal_id for puesto in puestos):
-        raise HTTPException(status_code=400, detail="El puesto seleccionado no está activo.")
+    if ubicacion_id is None:
+        ubicacion_id = sucursal_id if sucursal_id is not None else puesto_predeterminado
+    if not any(puesto[0] == ubicacion_id for puesto in puestos):
+        raise HTTPException(
+            status_code=400, detail="El puesto seleccionado no está activo."
+        )
+    ubicacion_actual = next(puesto for puesto in puestos if puesto[0] == ubicacion_id)
+    ubicacion_nombre = f"Puesto {ubicacion_actual[1]} - {ubicacion_actual[2]}"
 
     existencias = base_repo.execute_query(
         """
@@ -1055,19 +1088,21 @@ def mostrar_inventario_muestras(
                 AND item.color_id IS NOT DISTINCT FROM stock.color_id
                 AND item.size_start = stock.size_start
                 AND item.size_end = stock.size_end
+                AND item.is_active = TRUE
           )
         ORDER BY company.name, product.code, stock.size_start,
                  stock.size_end, colors.name
         """,
-        (sucursal_id,),
+        (ubicacion_id,),
         fetch=True,
     ) or []
     return HTMLResponse(
         content=templates.env.get_template("muestras_inventario.html").render(
             request=request,
-            puestos=puestos,
+            ubicaciones=puestos,
             bodegas=bodegas,
-            sucursal_seleccionada=sucursal_id,
+            ubicacion_seleccionada=ubicacion_id,
+            ubicacion_nombre=ubicacion_nombre,
             existencias=existencias,
             actualizada=actualizada,
             operacion=operacion,
@@ -1076,15 +1111,56 @@ def mostrar_inventario_muestras(
         )
     )
 
+@router.post("/muestras/inventario/agregar")
+def agregar_producto_muestra(
+    origen_id: int = Form(..., ge=1),
+    destino_id: int = Form(..., ge=1),
+    referencia: str = Form(...),
+    cantidad: int = Form(..., gt=0, le=2_147_483_647),
+    base_repo: CatalogRepositoryPort = Depends(get_catalog_repo),
+    usuario=Depends(administrador_actual),
+):
+    try:
+        base_price_texto, color_texto, inicio_texto, fin_texto = referencia.split("|")
+        base_price_id = int(base_price_texto)
+        color_id = int(color_texto) if color_texto else None
+        size_start = Decimal(inicio_texto)
+        size_end = Decimal(fin_texto)
+    except (ValueError, ArithmeticError):
+        raise HTTPException(
+            status_code=400,
+            detail="El producto, talla o color seleccionado no es válido.",
+        )
+    try:
+        total_asignado = base_repo.asignar_muestras(
+            origen_id,
+            destino_id,
+            usuario["id"],
+            [(base_price_id, color_id, size_start, size_end, cantidad)],
+        )
+    except ValueError as error:
+        raise HTTPException(status_code=400, detail=str(error))
+    parametros = urlencode(
+        {
+            "ubicacion_id": destino_id,
+            "actualizada": total_asignado,
+            "operacion": "agregar",
+        }
+    )
+    return RedirectResponse(
+        url=f"/muestras/inventario?{parametros}",
+        status_code=303,
+    )
+
 @router.post("/muestras/inventario/ajustar")
 def ajustar_inventario_muestra(
-    puesto_id: int = Form(..., ge=1),
-    bodega_id: int = Form(..., ge=1),
+    ubicacion_id: int = Form(..., ge=1),
+    bodega_id: int | None = Form(None, ge=1),
     base_price_id: int = Form(..., ge=1),
     color_texto: str = Form(""),
     size_start: Decimal = Form(..., ge=0),
     size_end: Decimal = Form(..., ge=0),
-    cantidad: int = Form(..., gt=0, le=2_147_483_647),
+    cantidad: int = Form(0, ge=0, le=2_147_483_647),
     operacion: str = Form(...),
     base_repo: CatalogRepositoryPort = Depends(get_catalog_repo),
     usuario=Depends(administrador_actual),
@@ -1093,19 +1169,19 @@ def ajustar_inventario_muestra(
         color_id = int(color_texto) if color_texto else None
     except ValueError:
         raise HTTPException(status_code=400, detail="El color seleccionado no es válido.")
-    if operacion not in {"disminuir", "devolver"}:
+    if operacion not in {"disminuir", "devolver", "retirar"}:
         raise HTTPException(status_code=400, detail="Seleccione una operación válida.")
     try:
-        base_repo.ajustar_inventario_muestra(
-            puesto_id, bodega_id, base_price_id, color_id,
+        cantidad_retirada = base_repo.ajustar_inventario_muestra(
+            ubicacion_id, bodega_id, base_price_id, color_id,
             size_start, size_end, cantidad, operacion,
         )
     except ValueError as error:
         raise HTTPException(status_code=400, detail=str(error))
     parametros = urlencode(
         {
-            "sucursal_id": puesto_id,
-            "actualizada": cantidad,
+            "ubicacion_id": ubicacion_id,
+            "actualizada": cantidad_retirada if operacion == "retirar" else cantidad,
             "operacion": operacion,
         }
     )
@@ -1616,7 +1692,9 @@ def mostrar_ventas(
             ),
             "product_description": venta[11] or "",
             "fecha": fecha_venta.isoformat(),
-            "es_muestra": venta[13],
+            "puesto_muestra_id": (
+                venta[14] or (venta[2] if venta[13] else None)
+            ),
         }
 
     vendedores_comision = base_repo.execute_query(
@@ -1644,6 +1722,15 @@ def mostrar_ventas(
         ORDER BY code
         """,
         (form_venta.get("sucursal_id", -1),),
+        fetch=True,
+    ) or []
+    puestos = base_repo.execute_query(
+        """
+        SELECT id, code, description
+        FROM branches
+        WHERE branch_type = 'venta' AND state_id = 1
+        ORDER BY code
+        """,
         fetch=True,
     ) or []
     if duplicar_id is None and sucursal_id is not None and any(
@@ -1718,6 +1805,7 @@ def mostrar_ventas(
         vendedores=vendedores,
         vendedores_comision=vendedores_comision,
         sucursales=sucursales,
+        puestos=puestos,
         productos=productos,
         colores_por_producto=colores_por_producto,
         fecha_hoy=fecha_consulta.isoformat(),
@@ -1925,7 +2013,7 @@ def registrar_venta(
     color_id: int = Form(None, ge=1),
     vendedor_id: int = Form(None, ge=1),
     product_description: str = Form("", max_length=200),
-    es_muestra: bool = Form(False),
+    puesto_muestra_id: int = Form(None, ge=1),
     venta_repo: SalesRepositoryPort = Depends(get_venta_repo),
     usuario=Depends(usuario_actual),
 ):
@@ -1964,7 +2052,7 @@ def registrar_venta(
             segundo_vendedor_id,
             comision_segundo_vendedor,
             product_description.strip() or None,
-            es_muestra,
+            puesto_muestra_id,
         )
     except ValueError as error:
         raise HTTPException(status_code=400, detail=str(error))
