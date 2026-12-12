@@ -212,8 +212,13 @@ def init_db():
             size_start NUMERIC(5, 2) NOT NULL,
             size_end NUMERIC(5, 2) NOT NULL,
             quantity INT NOT NULL CHECK (quantity > 0),
+            is_active BOOLEAN NOT NULL DEFAULT TRUE,
             CHECK (size_start <= size_end)
         )
+        """,
+        """
+        ALTER TABLE sample_assignment_items
+        ADD COLUMN IF NOT EXISTS is_active BOOLEAN NOT NULL DEFAULT TRUE
         """,
         """
         ALTER TABLE inventory_stock
@@ -272,6 +277,10 @@ def init_db():
         """
         ALTER TABLE sales
         ADD COLUMN IF NOT EXISTS is_sample BOOLEAN NOT NULL DEFAULT FALSE
+        """,
+        """
+        ALTER TABLE sales
+        ADD COLUMN IF NOT EXISTS inventory_branch_id INT REFERENCES branches(id)
         """,
         """
         ALTER TABLE sales
