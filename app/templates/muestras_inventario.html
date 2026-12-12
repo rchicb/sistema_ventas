@@ -1,7 +1,7 @@
 {% set active_page = "muestras-inventario" %}
 {% extends "base.html" %}
 
-{% block title %}Muestras en puestos{% endblock %}
+{% block title %}Inventario de muestras{% endblock %}
 {% block extra_head %}
     <link href="/static/mobile-forms.css" rel="stylesheet">
 {% endblock %}
@@ -10,19 +10,27 @@
         <div class="card shadow-sm mb-4">
             <div class="card-header bg-white d-flex flex-wrap justify-content-between align-items-center gap-2">
                 <div>
-                    <h5 class="mb-1">Muestras asignadas a puestos</h5>
+                    <h5 class="mb-1">Inventario de muestras asignadas</h5>
                     <small class="text-muted">
-                        Consulte las existencias actuales y disminuya o devuelva pares a una bodega.
+                        Consulte las existencias asignadas a los puestos y administre sus devoluciones a bodega.
                     </small>
                 </div>
                 <a class="btn btn-outline-primary" href="/muestras/asignar">
-                    Asignar muestras
+                    Trasladar varios productos
                 </a>
             </div>
             <div class="card-body">
-                {% if actualizada and operacion == "disminuir" %}
+                {% if operacion == "agregar" %}
                 <div class="alert alert-success" role="status">
-                    Se disminuyeron {{ actualizada }} par(es) del puesto.
+                    Se trasladaron {{ actualizada }} par(es) a la ubicación seleccionada.
+                </div>
+                {% elif operacion == "retirar" %}
+                <div class="alert alert-success" role="status">
+                    Se eliminó la asignación y se quitaron {{ actualizada }} par(es) del puesto.
+                </div>
+                {% elif actualizada and operacion == "disminuir" %}
+                <div class="alert alert-success" role="status">
+                    Se disminuyeron {{ actualizada }} par(es) de la ubicación.
                 </div>
                 {% elif actualizada and operacion == "devolver" %}
                 <div class="alert alert-success" role="status">
@@ -31,12 +39,12 @@
                 {% endif %}
                 <form action="/muestras/inventario" method="GET" class="row g-2 align-items-end">
                     <div class="col-12 col-md-8">
-                        <label for="puesto-filtro" class="form-label">Punto de venta</label>
-                        <select id="puesto-filtro" name="sucursal_id" class="form-select" required>
-                            {% for puesto in puestos %}
-                            <option value="{{ puesto[0] }}"
-                                    {% if puesto[0] == sucursal_seleccionada %}selected{% endif %}>
-                                {{ puesto[1] }} - {{ puesto[2] }}
+                        <label for="ubicacion-filtro" class="form-label">Puesto</label>
+                        <select id="ubicacion-filtro" name="ubicacion_id" class="form-select" required>
+                            {% for ubicacion in ubicaciones %}
+                            <option value="{{ ubicacion[0] }}"
+                                    {% if ubicacion[0] == ubicacion_seleccionada %}selected{% endif %}>
+                                {{ ubicacion[1] }} - {{ ubicacion[2] }}
                             </option>
                             {% endfor %}
                         </select>
@@ -50,12 +58,21 @@
 
         <div class="card shadow-sm">
             <div class="card-header bg-white">
-                Productos asignados
+                Existencias de {{ ubicacion_nombre }}
                 <small class="d-block text-muted">
-                    {{ existencias|length }} producto(s), talla(s) y color(es).
+                    {{ existencias|length }} combinación(es) de producto, talla y color.
                 </small>
             </div>
             <div class="card-body">
+                <div class="mb-3">
+                    <label for="buscar-existencias" class="form-label">
+                        Buscar por marca, código, descripción, talla o color
+                    </label>
+                    <input id="buscar-existencias" type="search" class="form-control"
+                           placeholder="Escriba para filtrar" autocomplete="off">
+                    <small id="buscar-existencias-estado" class="form-text text-muted"
+                           aria-live="polite"></small>
+                </div>
                 <div class="table-responsive">
                     <table class="table table-striped align-middle">
                         <thead>
@@ -63,13 +80,14 @@
                                 <th>Empresa y producto</th>
                                 <th>Talla</th>
                                 <th>Color</th>
-                                <th>Stock del puesto</th>
+                                <th>Existencia</th>
                                 <th>Modificar existencias</th>
                             </tr>
                         </thead>
                         <tbody>
                             {% for item in existencias %}
-                            <tr>
+                            <tr data-existencia-row
+                                data-search="{{ (item[1] ~ ' ' ~ item[2] ~ ' ' ~ (item[3] or '') ~ ' ' ~ (item[5] or '') ~ ' ' ~ item[6] ~ ' ' ~ item[7]) | lower }}">
                                 <td>
                                     {{ item[1] }} · {{ item[2] }}
                                     {% if item[3] %}<small class="d-block text-muted">{{ item[3] }}</small>{% endif %}
@@ -88,52 +106,122 @@
                                     </span>
                                 </td>
                                 <td>
-                                    {% if item[8] > 0 %}
                                     <form action="/muestras/inventario/ajustar" method="POST"
-                                          class="d-flex flex-column gap-2">
-                                        <input type="hidden" name="puesto_id" value="{{ sucursal_seleccionada }}">
+                                          class="d-flex flex-column gap-2"
+                                          data-stock="{{ item[8] }}">
+                                        <input type="hidden" name="ubicacion_id" value="{{ ubicacion_seleccionada }}">
                                         <input type="hidden" name="base_price_id" value="{{ item[0] }}">
                                         <input type="hidden" name="color_texto" value="{{ item[4] or '' }}">
                                         <input type="hidden" name="size_start" value="{{ item[6] }}">
                                         <input type="hidden" name="size_end" value="{{ item[7] }}">
                                         <select name="operacion" class="form-select form-select-sm"
+                                                data-operacion
                                                 aria-label="Operación para {{ item[2] }}" required>
-                                            <option value="disminuir">Disminuir del puesto</option>
-                                            <option value="devolver">Devolver a bodega</option>
-                                        </select>
-                                        <select name="bodega_id" class="form-select form-select-sm"
-                                                aria-label="Bodega destino para {{ item[2] }}" required>
-                                            {% for bodega in bodegas %}
-                                            <option value="{{ bodega[0] }}"
-                                                    {% if bodega[1] == "MERCADO" %}selected{% endif %}>
-                                                {{ bodega[1] }} - {{ bodega[2] }}
+                                            <option value="disminuir" {% if item[8] == 0 %}disabled{% endif %}>
+                                                Disminuir del puesto
                                             </option>
-                                            {% endfor %}
+                                            <option value="devolver"
+                                                    {% if item[8] == 0 or not bodegas %}disabled{% endif %}>
+                                                Devolver cantidad a bodega
+                                            </option>
+                                            <option value="retirar" {% if item[8] == 0 %}selected{% endif %}>
+                                                Eliminar asignación y quitar stock del puesto
+                                            </option>
                                         </select>
+                                        <div data-bodega-destino hidden>
+                                            <label class="form-label small mb-1">Bodega destino</label>
+                                            <select name="bodega_id" class="form-select form-select-sm"
+                                                    aria-label="Bodega destino para {{ item[2] }}" disabled
+                                                    {% if bodegas %}required{% endif %}>
+                                                {% for bodega in bodegas %}
+                                                <option value="{{ bodega[0] }}"
+                                                        {% if bodega[1] == "MERCADO" %}selected{% endif %}>
+                                                    {{ bodega[1] }} - {{ bodega[2] }}
+                                                </option>
+                                                {% endfor %}
+                                            </select>
+                                        </div>
                                         <div class="input-group input-group-sm">
                                             <input name="cantidad" type="number" min="1"
-                                                   max="{{ item[8] }}" step="1"
-                                                   class="form-control" value="1" required
+                                                   max="{{ item[8] if item[8] > 0 else 1 }}" step="1"
+                                                   class="form-control" value="1" data-cantidad
+                                                   {% if item[8] == 0 %}disabled{% endif %}
+                                                   {% if item[8] > 0 %}required{% endif %}
                                                    aria-label="Cantidad a disminuir o devolver para {{ item[2] }}">
-                                            <button type="submit" class="btn btn-warning">Aplicar</button>
+                                                <button type="submit" class="btn btn-warning">Aplicar</button>
                                         </div>
                                     </form>
-                                    {% else %}
-                                    <span class="text-muted">Sin existencias para modificar</span>
-                                    {% endif %}
                                 </td>
                             </tr>
                             {% else %}
                             <tr>
                                 <td colspan="5" class="text-center text-muted py-4">
-                                    No hay muestras asignadas a este puesto.
+                                    No hay existencias asignadas a esta ubicación.
                                 </td>
                             </tr>
                             {% endfor %}
+                            <tr id="sin-coincidencias" hidden>
+                                <td colspan="5" class="text-center text-muted py-4">
+                                    No hay existencias que coincidan con la búsqueda.
+                                </td>
+                            </tr>
                         </tbody>
                     </table>
                 </div>
             </div>
         </div>
     </main>
+{% endblock %}
+{% block scripts %}
+    <script>
+        const busquedaExistencias = document.getElementById("buscar-existencias");
+        const estadoBusquedaExistencias = document.getElementById("buscar-existencias-estado");
+        const filasExistencias = Array.from(
+            document.querySelectorAll("[data-existencia-row]")
+        );
+        const filaSinCoincidencias = document.getElementById("sin-coincidencias");
+
+        busquedaExistencias.addEventListener("input", function () {
+            const termino = this.value.trim().toLocaleLowerCase();
+            let coincidencias = 0;
+            filasExistencias.forEach(fila => {
+                const coincide = fila.dataset.search.includes(termino);
+                fila.hidden = !coincide;
+                if (coincide) coincidencias += 1;
+            });
+            filaSinCoincidencias.hidden =
+                !termino || coincidencias > 0 || !filasExistencias.length;
+            estadoBusquedaExistencias.textContent = termino
+                ? `${coincidencias} existencia(s) encontrada(s).`
+                : "";
+        });
+
+        document.querySelectorAll('form[data-stock]').forEach(form => {
+            const operacion = form.querySelector("[data-operacion]");
+            const cantidad = form.querySelector("[data-cantidad]");
+            const stock = Number(form.dataset.stock);
+
+            function actualizarCantidad() {
+                const retirar = operacion.value === "retirar";
+                const devolver = operacion.value === "devolver";
+                const bodegaDestino = form.querySelector("[data-bodega-destino]");
+                const bodega = bodegaDestino.querySelector("select");
+                cantidad.disabled = retirar || stock === 0;
+                cantidad.required = !retirar && stock > 0;
+                bodegaDestino.hidden = !devolver;
+                bodega.disabled = !devolver || !bodega.options.length;
+                bodega.required = devolver && bodega.options.length > 0;
+            }
+
+            operacion.addEventListener("change", actualizarCantidad);
+            form.addEventListener("submit", function (event) {
+                if (operacion.value === "retirar" && !window.confirm(
+                    "Se quitará todo el stock restante del puesto y se eliminará la asignación. No se devolverá a bodega. ¿Continuar?"
+                )) {
+                    event.preventDefault();
+                }
+            });
+            actualizarCantidad();
+        });
+    </script>
 {% endblock %}

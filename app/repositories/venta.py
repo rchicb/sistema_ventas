@@ -101,6 +101,34 @@ class VentaRepository(BaseRepository):
                 "No se encontró el inventario asociado a la venta para devolver el par."
             )
 
+    @staticmethod
+    def _reactivar_asignacion_muestra(
+        cursor,
+        branch_id: int,
+        base_price_id: int,
+        color_id: int,
+        number_sold,
+    ) -> None:
+        cursor.execute(
+            """
+            UPDATE sample_assignment_items AS item
+            SET is_active = TRUE
+            FROM sample_assignments AS assignment
+            WHERE assignment.id = item.assignment_id
+              AND assignment.destination_branch_id = %s
+              AND item.base_price_id = %s
+              AND item.color_id IS NOT DISTINCT FROM %s
+              AND (
+                  %s BETWEEN item.size_start AND item.size_end
+                  OR (
+                      item.size_start = 30 AND item.size_end = 34
+                      AND %s = 35
+                  )
+              )
+            """,
+            (branch_id, base_price_id, color_id, number_sold, number_sold),
+        )
+
     def registrar_venta(
         self,
         vendedor_id: int,
@@ -114,14 +142,16 @@ class VentaRepository(BaseRepository):
         segundo_vendedor_id: int = None,
         segunda_comision: Decimal = Decimal("0"),
         product_description: str = None,
-        es_muestra: bool = False,
+        puesto_muestra_id: int = None,
     ) -> int:
+        es_muestra = puesto_muestra_id is not None
         query = """
             INSERT INTO sales (
                 seller_id, branch_id, product_id, color_id, number_sold,
                 historical_base_price,
                 sale_price, commission, base_price_id, created_at,
-                product_description, exclude_from_profit, is_sample
+                product_description, exclude_from_profit, is_sample,
+                inventory_branch_id
             )
             SELECT %s, branch.id, p.id, %s, %s, bp.cost_with_discount, %s, %s, bp.id,
                    COALESCE(%s, CURRENT_DATE),
@@ -133,7 +163,7 @@ class VentaRepository(BaseRepository):
                    END,
                    LOWER(BTRIM(company.name)) = 'rebajado'
                      AND LOWER(BTRIM(p.code)) = 'rebajado',
-                   %s
+                   %s, %s
             FROM branches branch
             JOIN base_price bp ON bp.id = %s
             JOIN products p ON p.id = bp.product_id
@@ -170,22 +200,30 @@ class VentaRepository(BaseRepository):
         """
         with db_pool.transaction() as conn:
             with conn.cursor() as cursor:
-                if es_muestra:
-                    existencia_restante, inventario_descontado = self._descontar_existencia(
-                        cursor, sucursal_id, base_price_id, color_id, number_sold
+                if puesto_muestra_id is not None:
+                    cursor.execute(
+                        """
+                        SELECT id FROM branches
+                        WHERE id = %s AND branch_type = 'venta' AND state_id = 1
+                        FOR SHARE
+                        """,
+                        (puesto_muestra_id,),
                     )
+                    if not cursor.fetchone():
+                        raise ValueError("El puesto seleccionado no está activo.")
+                    branch_inventario = puesto_muestra_id
                 else:
-                    bodega_id = self._id_bodega(cursor)
-                    existencia_restante, inventario_descontado = self._descontar_existencia(
-                        cursor, bodega_id, base_price_id, color_id, number_sold
-                    )
+                    branch_inventario = self._id_bodega(cursor)
+                existencia_restante, inventario_descontado = self._descontar_existencia(
+                    cursor, branch_inventario, base_price_id, color_id, number_sold
+                )
                 cursor.execute(
                     query,
                     (
                         vendedor_id, color_id, number_sold, precio_vendido,
                         comision_vendedor + segunda_comision, fecha,
                         product_description, es_muestra,
-                        base_price_id, vendedor_id, sucursal_id,
+                        branch_inventario, base_price_id, vendedor_id, sucursal_id,
                         color_id, color_id, number_sold, number_sold,
                         number_sold,
                     ),
@@ -333,7 +371,7 @@ class VentaRepository(BaseRepository):
             SELECT id, seller_id, branch_id, product_id, color_id, number_sold,
                    historical_base_price, sale_price, commission,
                    base_price_id, created_at, product_description,
-                   exclude_from_profit, is_sample
+                   exclude_from_profit, is_sample, inventory_branch_id
             FROM sales
             WHERE id = %s
             """,
@@ -439,7 +477,8 @@ class VentaRepository(BaseRepository):
                 cursor.execute(
                     """
                     SELECT branch_id, base_price_id, color_id,
-                           number_sold, inventory_deducted, is_sample
+                           number_sold, inventory_deducted, is_sample,
+                           inventory_branch_id
                     FROM sales
                     WHERE id = %s
                     FOR UPDATE
@@ -453,18 +492,21 @@ class VentaRepository(BaseRepository):
                 (
                     sucursal_original, base_price_original, color_original,
                     numero_original, inventario_descontado, es_muestra,
+                    branch_inventario_original,
                 ) = venta_original
                 branch_inventario_nueva = (
-                    sucursal_id if es_muestra else self._id_bodega(cursor)
+                    (
+                        branch_inventario_original or sucursal_original
+                    ) if es_muestra else self._id_bodega(cursor)
                 )
                 branch_inventario_original = (
-                    (
+                    branch_inventario_original
+                    or (
                         sucursal_original
                         if es_muestra
                         else self._bodega_de_venta(cursor, sucursal_original)
                     )
-                    if inventario_descontado else None
-                )
+                ) if inventario_descontado else None
                 existencia_original = (
                     self._id_existencia_talla(
                         cursor, branch_inventario_original, base_price_original,
@@ -486,6 +528,11 @@ class VentaRepository(BaseRepository):
                         cursor, branch_inventario_original, base_price_original,
                         color_original, numero_original,
                     )
+                    if es_muestra:
+                        self._reactivar_asignacion_muestra(
+                            cursor, branch_inventario_original, base_price_original,
+                            color_original, numero_original,
+                        )
                 if misma_existencia:
                     nueva_deduccion = True
                 else:
@@ -515,8 +562,12 @@ class VentaRepository(BaseRepository):
                         "rango de talla."
                     )
                 cursor.execute(
-                    "UPDATE sales SET inventory_deducted = %s WHERE id = %s",
-                    (nueva_deduccion, venta_id),
+                    """
+                    UPDATE sales
+                    SET inventory_deducted = %s, inventory_branch_id = %s
+                    WHERE id = %s
+                    """,
+                    (nueva_deduccion, branch_inventario_nueva, venta_id),
                 )
                 cursor.execute(
                     "DELETE FROM sales_commissions WHERE sale_id = %s",
@@ -557,7 +608,8 @@ class VentaRepository(BaseRepository):
                 cursor.execute(
                     """
                     SELECT branch_id, base_price_id, color_id,
-                           number_sold, inventory_deducted, is_sample
+                           number_sold, inventory_deducted, is_sample,
+                           inventory_branch_id
                     FROM sales
                     WHERE id = %s
                     FOR UPDATE
@@ -582,15 +634,21 @@ class VentaRepository(BaseRepository):
                 (
                     branch_id, base_price_id, color_id,
                     number_sold, inventario_descontado, es_muestra,
+                    branch_inventario,
                 ) = venta
                 if inventario_descontado:
-                    branch_inventario = (
+                    branch_inventario = branch_inventario or (
                         branch_id if es_muestra
                         else self._bodega_de_venta(cursor, branch_id)
                     )
                     self._devolver_existencia(
                         cursor, branch_inventario, base_price_id, color_id, number_sold
                     )
+                    if es_muestra:
+                        self._reactivar_asignacion_muestra(
+                            cursor, branch_inventario, base_price_id, color_id,
+                            number_sold,
+                        )
 
                 cursor.execute(
                     "DELETE FROM sales WHERE id = %s RETURNING id",

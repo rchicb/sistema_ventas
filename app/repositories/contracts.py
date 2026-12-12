@@ -51,16 +51,16 @@ class CatalogRepositoryPort(QueryRepository, Protocol):
 
     def asignar_muestras(
         self,
-        bodega_id: int,
-        puesto_id: int,
+        origen_id: int,
+        destino_id: int,
         usuario_id: int,
         items: list[tuple[int, int | None, Decimal, Decimal, int]],
     ) -> int: ...
 
     def ajustar_inventario_muestra(
         self,
-        puesto_id: int,
-        bodega_id: int,
+        ubicacion_id: int,
+        bodega_id: int | None,
         base_price_id: int,
         color_id: int | None,
         size_start: Decimal,
@@ -135,7 +135,7 @@ class SalesRepositoryPort(QueryRepository, Protocol):
         segundo_vendedor_id: int = None,
         segunda_comision: Decimal = Decimal("0"),
         product_description: str = None,
-        es_muestra: bool = False,
+        puesto_muestra_id: int = None,
     ) -> int: ...
 
     def obtener_reporte_ganancias(

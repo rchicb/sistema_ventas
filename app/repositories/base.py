@@ -432,11 +432,13 @@ class CatalogRepository(BaseRepository):
 
     def asignar_muestras(
         self,
-        bodega_id: int,
-        puesto_id: int,
+        origen_id: int,
+        destino_id: int,
         usuario_id: int,
         items: list[tuple[int, int | None, Decimal, Decimal, int]],
     ) -> int:
+        if origen_id < 1 or destino_id < 1 or origen_id == destino_id:
+            raise ValueError("Seleccione dos ubicaciones diferentes.")
         if not items:
             raise ValueError("Agregue al menos un producto para asignar.")
         for base_price_id, color_id, size_start, size_end, cantidad in items:
@@ -463,24 +465,25 @@ class CatalogRepository(BaseRepository):
             with conn.cursor() as cursor:
                 cursor.execute(
                     """
-                    SELECT id FROM branches
-                    WHERE id = %s AND branch_type = 'bodega' AND state_id = 1
+                    SELECT id, branch_type FROM branches
+                    WHERE id = ANY(%s) AND branch_type IN ('bodega', 'venta')
+                      AND state_id = 1
+                    ORDER BY id
                     FOR SHARE
                     """,
-                    (bodega_id,),
+                    ([origen_id, destino_id],),
                 )
-                if not cursor.fetchone():
-                    raise ValueError("La bodega seleccionada no está activa.")
-                cursor.execute(
-                    """
-                    SELECT id FROM branches
-                    WHERE id = %s AND branch_type = 'venta' AND state_id = 1
-                    FOR SHARE
-                    """,
-                    (puesto_id,),
-                )
-                if not cursor.fetchone():
-                    raise ValueError("El puesto seleccionado no está activo.")
+                ubicaciones = {
+                    branch_id: branch_type
+                    for branch_id, branch_type in cursor.fetchall()
+                }
+                if len(ubicaciones) != 2:
+                    raise ValueError("El origen o destino no está activo.")
+                if ubicaciones[origen_id] != "bodega":
+                    raise ValueError(
+                        "El origen debe ser una bodega activa; los puestos solo reciben "
+                        "muestras desde bodegas."
+                    )
                 cursor.execute(
                     """
                     INSERT INTO sample_assignments (
@@ -489,7 +492,7 @@ class CatalogRepository(BaseRepository):
                     VALUES (%s, %s, %s)
                     RETURNING id
                     """,
-                    (bodega_id, puesto_id, usuario_id),
+                    (origen_id, destino_id, usuario_id),
                 )
                 assignment_id = cursor.fetchone()[0]
 
@@ -500,9 +503,43 @@ class CatalogRepository(BaseRepository):
                     ),
                 ):
                     self._validar_talla_inventario(
-                        cursor, base_price_id, bodega_id, color_id,
+                        cursor, base_price_id, origen_id, color_id,
                         size_start, size_end,
                     )
+                    cursor.execute(
+                        """
+                        SELECT item.id
+                        FROM sample_assignment_items item
+                        JOIN sample_assignments assignment
+                          ON assignment.id = item.assignment_id
+                        WHERE assignment.destination_branch_id = %s
+                          AND item.base_price_id = %s
+                          AND item.color_id IS NOT DISTINCT FROM %s
+                          AND item.size_start = %s AND item.size_end = %s
+                          AND item.is_active = TRUE
+                        ORDER BY item.id
+                        FOR UPDATE OF item
+                        """,
+                        (origen_id, base_price_id, color_id, size_start, size_end),
+                    )
+                    cursor.fetchall()
+                    cursor.execute(
+                        """
+                        SELECT id
+                        FROM inventory_stock
+                        WHERE branch_id = ANY(%s)
+                          AND base_price_id = %s
+                          AND color_id IS NOT DISTINCT FROM %s
+                          AND size_start = %s AND size_end = %s
+                        ORDER BY branch_id, id
+                        FOR UPDATE
+                        """,
+                        (
+                            [origen_id, destino_id], base_price_id, color_id,
+                            size_start, size_end,
+                        ),
+                    )
+                    cursor.fetchall()
                     cursor.execute(
                         """
                         SELECT id, quantity
@@ -513,7 +550,7 @@ class CatalogRepository(BaseRepository):
                           AND size_start = %s AND size_end = %s
                         FOR UPDATE
                         """,
-                        (base_price_id, bodega_id, color_id, size_start, size_end),
+                        (base_price_id, origen_id, color_id, size_start, size_end),
                     )
                     existencia = cursor.fetchone()
                     cantidad_disponible = existencia[1] if existencia else 0
@@ -528,13 +565,30 @@ class CatalogRepository(BaseRepository):
                         UPDATE inventory_stock
                         SET quantity = quantity - %s
                         WHERE id = %s
+                        RETURNING quantity
                         """,
                         (cantidad, existencia[0]),
                     )
+                    cantidad_restante = cursor.fetchone()[0]
                     self._agregar_existencias_a_talla(
-                        cursor, base_price_id, puesto_id, color_id,
+                        cursor, base_price_id, destino_id, color_id,
                         size_start, size_end, cantidad,
                     )
+                    if cantidad_restante == 0:
+                        cursor.execute(
+                            """
+                            UPDATE sample_assignment_items AS item
+                            SET is_active = FALSE
+                            FROM sample_assignments AS assignment
+                            WHERE assignment.id = item.assignment_id
+                              AND assignment.destination_branch_id = %s
+                              AND item.base_price_id = %s
+                              AND item.color_id IS NOT DISTINCT FROM %s
+                              AND item.size_start = %s AND item.size_end = %s
+                              AND item.is_active = TRUE
+                            """,
+                            (origen_id, base_price_id, color_id, size_start, size_end),
+                        )
                     cursor.execute(
                         """
                         INSERT INTO sample_assignment_items (
@@ -559,8 +613,8 @@ class CatalogRepository(BaseRepository):
 
     def ajustar_inventario_muestra(
         self,
-        puesto_id: int,
-        bodega_id: int,
+        ubicacion_id: int,
+        bodega_id: int | None,
         base_price_id: int,
         color_id: int | None,
         size_start: Decimal,
@@ -568,16 +622,19 @@ class CatalogRepository(BaseRepository):
         cantidad: int,
         operacion: str,
     ) -> int:
-        if operacion not in {"disminuir", "devolver"}:
+        if operacion not in {"disminuir", "devolver", "retirar"}:
             raise ValueError("Seleccione una operación válida.")
         if (
-            base_price_id < 1
+            ubicacion_id < 1
+            or (operacion == "devolver" and (bodega_id is None or bodega_id < 1))
+            or base_price_id < 1
             or (color_id is not None and color_id < 1)
             or not size_start.is_finite()
             or not size_end.is_finite()
             or size_start < 0
             or size_end < size_start
-            or cantidad < 1
+            or (operacion != "retirar" and cantidad < 1)
+            or cantidad < 0
             or cantidad > 2_147_483_647
         ):
             raise ValueError("El producto, talla, color o cantidad no es válido.")
@@ -587,27 +644,29 @@ class CatalogRepository(BaseRepository):
             with conn.cursor() as cursor:
                 cursor.execute(
                     """
-                    SELECT id FROM branches
+                    SELECT id, branch_type FROM branches
                     WHERE id = %s AND branch_type = 'venta' AND state_id = 1
                     FOR SHARE
                     """,
-                    (puesto_id,),
+                    (ubicacion_id,),
                 )
-                if not cursor.fetchone():
+                ubicacion = cursor.fetchone()
+                if not ubicacion:
                     raise ValueError("El puesto seleccionado no está activo.")
+                if operacion == "devolver":
+                    cursor.execute(
+                        """
+                        SELECT id FROM branches
+                        WHERE id = %s AND branch_type = 'bodega' AND state_id = 1
+                        FOR SHARE
+                        """,
+                        (bodega_id,),
+                    )
+                    if not cursor.fetchone():
+                        raise ValueError("La bodega seleccionada no está activa.")
                 cursor.execute(
                     """
-                    SELECT id FROM branches
-                    WHERE id = %s AND branch_type = 'bodega' AND state_id = 1
-                    FOR SHARE
-                    """,
-                    (bodega_id,),
-                )
-                if not cursor.fetchone():
-                    raise ValueError("La bodega seleccionada no está activa.")
-                cursor.execute(
-                    """
-                    SELECT 1
+                    SELECT item.id
                     FROM sample_assignment_items item
                     JOIN sample_assignments assignment
                       ON assignment.id = item.assignment_id
@@ -615,12 +674,14 @@ class CatalogRepository(BaseRepository):
                       AND item.base_price_id = %s
                       AND item.color_id IS NOT DISTINCT FROM %s
                       AND item.size_start = %s AND item.size_end = %s
-                    LIMIT 1
+                      AND item.is_active = TRUE
+                    ORDER BY item.id
+                    FOR UPDATE OF item
                     """,
-                    (puesto_id, base_price_id, color_id, size_start, size_end),
+                    (ubicacion_id, base_price_id, color_id, size_start, size_end),
                 )
-                if not cursor.fetchone():
-                    raise ValueError("El producto no está asignado a este puesto.")
+                if not cursor.fetchall():
+                    raise ValueError("El producto no está asignado a esta ubicación.")
                 cursor.execute(
                     """
                     SELECT id, quantity
@@ -630,13 +691,39 @@ class CatalogRepository(BaseRepository):
                       AND size_start = %s AND size_end = %s
                     FOR UPDATE
                     """,
-                    (puesto_id, base_price_id, color_id, size_start, size_end),
+                    (ubicacion_id, base_price_id, color_id, size_start, size_end),
                 )
                 existencia = cursor.fetchone()
                 cantidad_disponible = existencia[1] if existencia else 0
+                if operacion == "retirar":
+                    if existencia and cantidad_disponible:
+                        cursor.execute(
+                            """
+                            UPDATE inventory_stock
+                            SET quantity = 0
+                            WHERE id = %s
+                            """,
+                            (existencia[0],),
+                        )
+                    cursor.execute(
+                        """
+                        UPDATE sample_assignment_items AS item
+                        SET is_active = FALSE
+                        FROM sample_assignments AS assignment
+                        WHERE assignment.id = item.assignment_id
+                          AND assignment.destination_branch_id = %s
+                          AND item.base_price_id = %s
+                          AND item.color_id IS NOT DISTINCT FROM %s
+                          AND item.size_start = %s AND item.size_end = %s
+                          AND item.is_active = TRUE
+                        """,
+                        (ubicacion_id, base_price_id, color_id, size_start, size_end),
+                    )
+                    conn.commit()
+                    return cantidad_disponible
                 if cantidad_disponible < cantidad:
                     raise ValueError(
-                        f"Solo hay {cantidad_disponible} par(es) disponibles en el puesto."
+                        f"Solo hay {cantidad_disponible} par(es) disponibles en la ubicación."
                     )
                 cursor.execute(
                     """
@@ -649,6 +736,8 @@ class CatalogRepository(BaseRepository):
                 )
                 cantidad_restante = cursor.fetchone()[0]
                 if operacion == "devolver":
+                    if bodega_id is None:
+                        raise ValueError("Seleccione una bodega de destino.")
                     self._agregar_existencias_a_talla(
                         cursor, base_price_id, bodega_id, color_id,
                         size_start, size_end, cantidad,
