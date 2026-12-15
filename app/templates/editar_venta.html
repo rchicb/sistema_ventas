@@ -47,19 +47,37 @@
                                 {% endfor %}
                             </select>
                         </div>
+                        <div class="col-12 col-md-6">
+                            <label for="puesto_muestra_id" class="form-label">Puesto de origen de la muestra (opcional)</label>
+                            <select id="puesto_muestra_id" name="puesto_muestra_id" class="form-select">
+                                <option value="" {% if not venta[13] %}selected{% endif %}>
+                                    Venta normal (inventario de bodega Mercado)
+                                </option>
+                                {% for puesto in puestos %}
+                                <option value="{{ puesto[0] }}"
+                                        {% if venta[13] and puesto[0] == (venta[14] or venta[2]) %}selected{% endif %}>
+                                    {{ puesto[1] }} - {{ puesto[2] }}
+                                </option>
+                                {% endfor %}
+                            </select>
+                        </div>
                         <div class="col-12">
+                            <label for="producto_busqueda" class="form-label">Buscar producto</label>
+                            <input type="search" id="producto_busqueda" class="form-control mb-2"
+                                   placeholder="Buscar por empresa, código, descripción o talla..." autocomplete="off">
                             <label for="base_price_id" class="form-label">Producto y talla</label>
                             <select id="base_price_id" name="base_price_id" class="form-select" required>
                                 {% for producto in productos %}
                                 <option value="{{ producto[0] }}"
                                         data-product-id="{{ producto[1] }}"
-                                        data-base="{{ producto[6] }}"
-                                        data-special-sale="{{ 'true' if producto[10] else 'false' }}"
+                                        data-company="{{ producto[2] }}"
+                                        data-special-sale="{{ 'true' if producto[9] else 'false' }}"
                                         {% if producto[0] == venta[9] %}selected{% endif %}>
-                                    {{ producto[3] }} · [{{ producto[9] }}]{% if producto[5] %} · {{ producto[5] }}{% endif %}
+                                    {{ producto[3] }} · [{{ producto[8] }}]{% if producto[5] %} · {{ producto[5] }}{% endif %}
                                 </option>
                                 {% endfor %}
                             </select>
+                            <small id="producto_busqueda_estado" class="form-text text-muted" aria-live="polite"></small>
                         </div>
                         <div id="producto_descripcion_wrap" class="col-12 d-none">
                             <label for="product_description" class="form-label">Descripción opcional</label>
@@ -78,10 +96,6 @@
                         <div class="col-12 col-md-6">
                             <label for="numero_vendido" class="form-label">Número vendido</label>
                             <input id="numero_vendido" name="numero_vendido" type="number" min="0" step="0.01" class="form-control" value="{{ venta[5] }}" required>
-                        </div>
-                        <div class="col-12 col-md-4">
-                            <label for="precio_base" class="form-label">Costo base (GTQ)</label>
-                            <input id="precio_base" name="precio_base" type="number" min="0.01" step="0.01" class="form-control" value="{{ '%.2f'|format(venta[6]) }}" required>
                         </div>
                         <div class="col-12 col-md-4">
                             <label for="precio_vendido" class="form-label">Precio de venta (GTQ)</label>
@@ -119,13 +133,50 @@
     <script>
         const coloresPorProducto = {{ colores_por_producto | tojson }};
         const productoSelect = document.getElementById("base_price_id");
+        const productoBusqueda = document.getElementById("producto_busqueda");
+        const productoBusquedaEstado = document.getElementById("producto_busqueda_estado");
         const colorSelect = document.getElementById("color_id");
-        const costoBase = document.getElementById("precio_base");
         const descripcionProductoWrap = document.getElementById("producto_descripcion_wrap");
         const descripcionProducto = document.getElementById("product_description");
         const colorActual = "{{ venta[4] or '' }}";
         const segundoVendedorSelect = document.getElementById("segundo_vendedor_id");
         const segundaComisionInput = document.getElementById("comision_segundo_vendedor");
+        const opcionesProducto = Array.from(productoSelect.options);
+        const basePriceInicial = productoSelect.value;
+        let productoSeleccionado = productoSelect.value;
+
+        productoBusqueda.addEventListener("input", function () {
+            const termino = this.value.trim().toLocaleLowerCase();
+            const opcionesFiltradas = opcionesProducto.filter(opcion =>
+                `${opcion.dataset.company} ${opcion.textContent}`
+                    .toLocaleLowerCase().includes(termino)
+            );
+            const seleccionAnterior = productoSeleccionado;
+            productoSelect.replaceChildren(...opcionesFiltradas);
+            productoSelect.value = opcionesFiltradas.some(
+                opcion => opcion.value === productoSeleccionado
+            ) ? productoSeleccionado : "";
+
+            if (opcionesFiltradas.length === 0) {
+                const opcionVacia = document.createElement("option");
+                opcionVacia.textContent = "No se encontraron productos";
+                opcionVacia.disabled = true;
+                opcionVacia.selected = true;
+                productoSelect.append(opcionVacia);
+                productoSelect.value = "";
+                productoBusquedaEstado.textContent = "No hay productos que coincidan con la búsqueda.";
+            } else {
+                productoBusquedaEstado.textContent = termino
+                    ? `${opcionesFiltradas.length} producto(s) encontrado(s).`
+                    : "";
+            }
+
+            if (productoSelect.value !== seleccionAnterior) {
+                productoSeleccionado = productoSelect.value;
+                actualizarColores(productoSeleccionado === basePriceInicial);
+                actualizarDescripcionProducto();
+            }
+        });
 
         segundoVendedorSelect.addEventListener("change", function () {
             segundaComisionInput.disabled = !this.value;
@@ -166,8 +217,7 @@
         }
 
         productoSelect.addEventListener("change", function () {
-            const option = this.options[this.selectedIndex];
-            if (option) costoBase.value = Number(option.getAttribute("data-base")).toFixed(2);
+            productoSeleccionado = this.value;
             actualizarColores(false);
             actualizarDescripcionProducto();
         });
