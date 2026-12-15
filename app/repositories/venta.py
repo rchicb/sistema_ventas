@@ -324,13 +324,22 @@ class VentaRepository(BaseRepository):
             ),
             sale_payment_status AS (
                 SELECT sc.sale_id,
-                       BOOL_AND(payment.sale_id IS NOT NULL) AS paid,
-                       BOOL_OR(payment.sale_id IS NOT NULL) AS any_paid,
+                       BOOL_AND(
+                           payment.commission_paid IS NOT NULL
+                           AND payment.commission_paid >= sc.commission
+                       ) AS paid,
+                       BOOL_OR(payment.commission_paid IS NOT NULL) AS any_paid,
                        ARRAY_AGG(seller.name ORDER BY seller.name)
-                           FILTER (WHERE payment.sale_id IS NOT NULL) AS paid_sellers
+                           FILTER (
+                               WHERE payment.commission_paid IS NOT NULL
+                           ) AS paid_sellers
                 FROM sales_commissions sc
                 JOIN seller ON seller.id = sc.seller_id
-                LEFT JOIN seller_payment_sales payment
+                LEFT JOIN (
+                    SELECT sale_id, seller_id, SUM(commission_paid) AS commission_paid
+                    FROM seller_payment_sales
+                    GROUP BY sale_id, seller_id
+                ) payment
                   ON payment.sale_id = sc.sale_id
                  AND payment.seller_id = sc.seller_id
                 GROUP BY sc.sale_id
@@ -400,13 +409,13 @@ class VentaRepository(BaseRepository):
         base_price_id: int,
         color_id: int,
         numero_vendido: Decimal,
-        precio_base: float,
         precio_vendido: float,
         comision: Decimal,
         fecha,
         segundo_vendedor_id: int = None,
         segunda_comision: Decimal = Decimal("0"),
         product_description: str = None,
+        puesto_muestra_id: int = None,
     ):
         query = """
             UPDATE sales AS sale
@@ -415,7 +424,11 @@ class VentaRepository(BaseRepository):
                 product_id = p.id,
                 color_id = %s,
                 number_sold = %s,
-                historical_base_price = %s,
+                historical_base_price = CASE
+                    WHEN sale.base_price_id = bp.id
+                    THEN sale.historical_base_price
+                    ELSE bp.cost_with_discount
+                END,
                 sale_price = %s,
                 commission = %s,
                 base_price_id = bp.id,
@@ -436,10 +449,6 @@ class VentaRepository(BaseRepository):
             JOIN sizes size ON size.label = bp.size_label
             JOIN companies company ON company.id = p.company_id
             WHERE sale.id = %s
-                AND NOT EXISTS (
-                    SELECT 1 FROM seller_payment_sales paid
-                    WHERE paid.sale_id = sale.id
-                )
                 AND seller.id = %s
                 AND (
                     (branch.branch_type = 'venta' AND branch.state_id = 1)
@@ -489,16 +498,43 @@ class VentaRepository(BaseRepository):
                 if not venta_original:
                     raise ValueError("No se encontró la venta que desea modificar.")
 
+                cursor.execute(
+                    """
+                    SELECT DISTINCT seller_id
+                    FROM seller_payment_sales
+                    WHERE sale_id = %s
+                    """,
+                    (venta_id,),
+                )
+                vendedores_pagados = {fila[0] for fila in cursor.fetchall()}
+                vendedores_actualizados = {vendedor_id}
+                if segundo_vendedor_id is not None:
+                    vendedores_actualizados.add(segundo_vendedor_id)
+                if not vendedores_pagados.issubset(vendedores_actualizados):
+                    raise ValueError(
+                        "No se puede quitar de la venta a un vendedor que ya recibió "
+                        "una comisión."
+                    )
+
                 (
                     sucursal_original, base_price_original, color_original,
                     numero_original, inventario_descontado, es_muestra,
                     branch_inventario_original,
                 ) = venta_original
-                branch_inventario_nueva = (
-                    (
-                        branch_inventario_original or sucursal_original
-                    ) if es_muestra else self._id_bodega(cursor)
-                )
+                if puesto_muestra_id is not None:
+                    cursor.execute(
+                        """
+                        SELECT id FROM branches
+                        WHERE id = %s AND branch_type = 'venta' AND state_id = 1
+                        FOR SHARE
+                        """,
+                        (puesto_muestra_id,),
+                    )
+                    if not cursor.fetchone():
+                        raise ValueError("El puesto seleccionado no está activo.")
+                    branch_inventario_nueva = puesto_muestra_id
+                else:
+                    branch_inventario_nueva = self._id_bodega(cursor)
                 branch_inventario_original = (
                     branch_inventario_original
                     or (
@@ -540,15 +576,11 @@ class VentaRepository(BaseRepository):
                         cursor, branch_inventario_nueva, base_price_id,
                         color_id, numero_vendido,
                     )
-                if es_muestra and not nueva_deduccion:
-                    raise ValueError(
-                        "No hay existencias de muestras suficientes en el puesto seleccionado."
-                    )
 
                 cursor.execute(
                     query,
                     (
-                        color_id, numero_vendido, precio_base, precio_vendido,
+                        color_id, numero_vendido, precio_vendido,
                         comision + segunda_comision, fecha, product_description,
                         sucursal_id, base_price_id, venta_id, vendedor_id,
                         color_id, color_id, color_id, numero_vendido,
@@ -564,19 +596,31 @@ class VentaRepository(BaseRepository):
                 cursor.execute(
                     """
                     UPDATE sales
-                    SET inventory_deducted = %s, inventory_branch_id = %s
+                    SET inventory_deducted = %s,
+                        inventory_branch_id = %s,
+                        is_sample = %s
                     WHERE id = %s
                     """,
-                    (nueva_deduccion, branch_inventario_nueva, venta_id),
+                    (
+                        nueva_deduccion,
+                        branch_inventario_nueva,
+                        puesto_muestra_id is not None,
+                        venta_id,
+                    ),
                 )
                 cursor.execute(
-                    "DELETE FROM sales_commissions WHERE sale_id = %s",
-                    (venta_id,),
+                    """
+                    DELETE FROM sales_commissions
+                    WHERE sale_id = %s AND seller_id <> ALL(%s)
+                    """,
+                    (venta_id, list(vendedores_actualizados)),
                 )
                 cursor.execute(
                     """
                     INSERT INTO sales_commissions (sale_id, seller_id, commission)
                     VALUES (%s, %s, %s)
+                    ON CONFLICT (sale_id, seller_id)
+                    DO UPDATE SET commission = EXCLUDED.commission
                     """,
                     (venta_id, vendedor_id, comision),
                 )
@@ -587,6 +631,8 @@ class VentaRepository(BaseRepository):
                         SELECT %s, id, %s
                         FROM seller
                         WHERE id = %s AND state_id = 1
+                        ON CONFLICT (sale_id, seller_id)
+                        DO UPDATE SET commission = EXCLUDED.commission
                         RETURNING seller_id
                         """,
                         (venta_id, segunda_comision, segundo_vendedor_id),
@@ -748,20 +794,23 @@ class VentaRepository(BaseRepository):
         return self.execute_query(
             f"""
             SELECT s.id, s.created_at, c.name, p.code, bp.size_label,
-                   s.number_sold, colors.name, sc.commission
+                   s.number_sold, colors.name,
+                   sc.commission - COALESCE(paid.commission_paid, 0)
             FROM sales_commissions sc
             JOIN sales s ON s.id = sc.sale_id
             JOIN products p ON p.id = s.product_id
             JOIN companies c ON c.id = p.company_id
             LEFT JOIN base_price bp ON bp.id = s.base_price_id
             LEFT JOIN colors ON colors.id = s.color_id
+            LEFT JOIN (
+                SELECT sale_id, seller_id, SUM(commission_paid) AS commission_paid
+                FROM seller_payment_sales
+                GROUP BY sale_id, seller_id
+            ) paid
+              ON paid.sale_id = sc.sale_id
+             AND paid.seller_id = sc.seller_id
             WHERE {" AND ".join(conditions)}
-              AND NOT EXISTS (
-                  SELECT 1
-                  FROM seller_payment_sales paid
-                  WHERE paid.sale_id = sc.sale_id
-                    AND paid.seller_id = sc.seller_id
-              )
+              AND sc.commission > COALESCE(paid.commission_paid, 0)
             ORDER BY s.created_at, s.id
             """,
             tuple(params),
@@ -812,15 +861,20 @@ class VentaRepository(BaseRepository):
 
                 cursor.execute(
                     """
-                    SELECT sc.sale_id, sc.commission
+                    SELECT sc.sale_id,
+                           sc.commission - COALESCE(paid.commission_paid, 0)
                     FROM sales_commissions sc
+                    LEFT JOIN (
+                        SELECT sale_id, seller_id,
+                               SUM(commission_paid) AS commission_paid
+                        FROM seller_payment_sales
+                        GROUP BY sale_id, seller_id
+                    ) paid
+                      ON paid.sale_id = sc.sale_id
+                     AND paid.seller_id = sc.seller_id
                     WHERE sc.seller_id = %s
                       AND sc.sale_id = ANY(%s)
-                      AND NOT EXISTS (
-                          SELECT 1 FROM seller_payment_sales paid
-                          WHERE paid.sale_id = sc.sale_id
-                            AND paid.seller_id = sc.seller_id
-                      )
+                      AND sc.commission > COALESCE(paid.commission_paid, 0)
                     ORDER BY sc.sale_id
                     """,
                     (vendedor_id, venta_ids),
@@ -828,8 +882,8 @@ class VentaRepository(BaseRepository):
                 comisiones = cursor.fetchall()
                 if len(comisiones) != len(venta_ids):
                     raise ValueError(
-                        "Una o más ventas ya fueron pagadas o no pertenecen "
-                        "al vendedor seleccionado."
+                        "Una o más ventas no tienen saldo pendiente para el "
+                        "vendedor seleccionado."
                     )
 
                 monto = sum(
@@ -850,12 +904,24 @@ class VentaRepository(BaseRepository):
                 cursor.execute(
                     """
                     INSERT INTO seller_payment_sales (
-                        seller_payment_id, sale_id, seller_id
+                        seller_payment_id, sale_id, seller_id, commission_paid
                     )
-                    SELECT %s, selected.sale_id, %s
+                    SELECT %s, selected.sale_id, %s,
+                           sc.commission - COALESCE(paid.commission_paid, 0)
                     FROM unnest(%s::int[]) AS selected(sale_id)
+                    JOIN sales_commissions sc
+                      ON sc.sale_id = selected.sale_id
+                     AND sc.seller_id = %s
+                    LEFT JOIN (
+                        SELECT sale_id, seller_id,
+                               SUM(commission_paid) AS commission_paid
+                        FROM seller_payment_sales
+                        GROUP BY sale_id, seller_id
+                    ) paid
+                      ON paid.sale_id = sc.sale_id
+                     AND paid.seller_id = sc.seller_id
                     """,
-                    (pago_id, vendedor_id, venta_ids),
+                    (pago_id, vendedor_id, venta_ids, vendedor_id),
                 )
             conn.commit()
         except Exception:
@@ -897,7 +963,7 @@ class VentaRepository(BaseRepository):
             legacy_payment_params.append(fecha_fin)
         if vendedor_id is not None:
             sales_conditions.append("sc.seller_id = %s")
-            payment_conditions.append("sc.seller_id = %s")
+            payment_conditions.append("paid_sale.seller_id = %s")
             legacy_payment_conditions.append("p.seller_id = %s")
             sales_params.append(vendedor_id)
             payment_params.append(vendedor_id)
@@ -927,20 +993,17 @@ class VentaRepository(BaseRepository):
                 GROUP BY sc.seller_id, assigned_seller.name, s.created_at::date
             ),
             payment_events AS (
-                SELECT sc.seller_id, s.created_at::date AS fecha_venta,
+                SELECT paid_sale.seller_id, s.created_at::date AS fecha_venta,
                        p.id AS payment_id, p.payment_date,
                        admin.username AS administrador,
-                       SUM(sc.commission) AS monto
+                       SUM(paid_sale.commission_paid) AS monto
                 FROM seller_payment_sales paid_sale
                 JOIN seller_payments p
                   ON p.id = paid_sale.seller_payment_id
                 JOIN sales s ON s.id = paid_sale.sale_id
-                JOIN sales_commissions sc
-                  ON sc.sale_id = paid_sale.sale_id
-                 AND sc.seller_id = paid_sale.seller_id
                 LEFT JOIN app_users admin ON admin.id = p.admin_user_id
                 {payments_where}
-                GROUP BY sc.seller_id, s.created_at::date, p.id,
+                GROUP BY paid_sale.seller_id, s.created_at::date, p.id,
                          p.payment_date, admin.username
             ),
             payment_events_with_totals AS (
@@ -1011,18 +1074,16 @@ class VentaRepository(BaseRepository):
         resultado = self.execute_query(
             """
             SELECT COALESCE(SUM(sc.commission), 0),
-                   COALESCE(
-                       SUM(sc.commission) FILTER (
-                           WHERE EXISTS (
-                               SELECT 1
-                               FROM seller_payment_sales paid_sale
-                               WHERE paid_sale.sale_id = sc.sale_id
-                                 AND paid_sale.seller_id = sc.seller_id
-                           )
-                       ),
-                       0
-                   )
+                   COALESCE(SUM(paid.commission_paid), 0)
             FROM sales_commissions sc
+            LEFT JOIN (
+                SELECT sale_id, seller_id,
+                       SUM(commission_paid) AS commission_paid
+                FROM seller_payment_sales
+                GROUP BY sale_id, seller_id
+            ) paid
+              ON paid.sale_id = sc.sale_id
+             AND paid.seller_id = sc.seller_id
             WHERE sc.seller_id = %s
               AND sc.sale_id = ANY(%s::int[])
             """,
