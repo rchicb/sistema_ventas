@@ -1836,6 +1836,7 @@ def mostrar_historial_ventas_dia(
         content=templates.env.get_template("historial_ventas_dia.html").render(
             historial_ventas=historial_ventas,
             fecha_consulta=fecha_consulta.isoformat(),
+            es_admin=usuario["role"] == "admin",
         )
     )
 
@@ -1880,14 +1881,6 @@ def mostrar_editar_venta(
     base_repo: CatalogRepositoryPort = Depends(get_catalog_repo),
     usuario=Depends(administrador_actual),
 ):
-    if venta_repo.execute_query(
-        "SELECT 1 FROM seller_payment_sales WHERE sale_id = %s LIMIT 1",
-        (venta_id,),
-        fetch=True,
-    ):
-        raise HTTPException(
-            status_code=409, detail="No se puede modificar una venta que ya fue pagada."
-        )
     venta = venta_repo.obtener_venta_para_editar(venta_id)
     if not venta:
         raise HTTPException(status_code=404, detail="No se encontró la venta.")
@@ -1920,10 +1913,22 @@ def mostrar_editar_venta(
         (venta[2],),
         fetch=True,
     ) or []
+    puesto_muestra_actual = (
+        (venta[14] or venta[2]) if venta[13] else 0
+    )
+    puestos = base_repo.execute_query(
+        """
+        SELECT id, code, description FROM branches
+        WHERE (branch_type = 'venta' AND state_id = 1) OR id = %s
+        ORDER BY code
+        """,
+        (puesto_muestra_actual,),
+        fetch=True,
+    ) or []
     productos = base_repo.execute_query(
         """
         SELECT bp.id, p.id, c.name, p.code, bp.size_label, p.description,
-               bp.cost_without_discount, s.start_number, s.end_number,
+               s.start_number, s.end_number,
                s.start_number || ' - ' || s.end_number AS size_range,
                LOWER(BTRIM(c.name)) = 'rebajado'
                    AND LOWER(BTRIM(p.code)) = 'rebajado'
@@ -1973,6 +1978,7 @@ def mostrar_editar_venta(
         venta=venta,
         vendedores=vendedores,
         sucursales=sucursales,
+        puestos=puestos,
         productos=productos,
         colores_por_producto=colores_por_producto,
         vendedores_secundarios=vendedores_secundarios,
@@ -2075,13 +2081,13 @@ def modificar_venta(
     sucursal_id: int = Form(..., ge=1),
     base_price_id: int = Form(..., ge=1),
     numero_vendido: Decimal = Form(..., ge=0),
-    precio_base: float = Form(..., gt=0),
     precio_vendido: float = Form(..., gt=0),
     comision_vendedor: Decimal = Form(..., ge=0),
     segundo_vendedor_id: int = Form(None, ge=1),
     comision_segundo_vendedor: Decimal = Form(Decimal("0"), ge=0),
     fecha: date = Form(...),
     color_id: int = Form(None, ge=1),
+    puesto_muestra_id: int = Form(None, ge=1),
     product_description: str = Form("", max_length=200),
     reporte_fecha: str = Form(""),
     reporte_mes: str = Form(""),
@@ -2113,9 +2119,10 @@ def modificar_venta(
     try:
         venta_repo.actualizar_venta(
             venta_id, vendedor_id, sucursal_id, base_price_id, color_id,
-            numero_vendido, precio_base, precio_vendido,
+            numero_vendido, precio_vendido,
             comision_vendedor, fecha, segundo_vendedor_id,
             comision_segundo_vendedor, product_description.strip() or None,
+            puesto_muestra_id,
         )
     except ValueError as error:
         raise HTTPException(status_code=400, detail=str(error))

@@ -28,8 +28,14 @@
                     </span>
                 </td>
                 <td>
-                    <a class="btn btn-sm btn-outline-primary"
-                       href="/ventas?duplicar_id={{ venta.id }}">Duplicar</a>
+                    <div class="d-flex flex-column flex-md-row gap-2">
+                        <a class="btn btn-sm btn-outline-primary"
+                           href="/ventas?duplicar_id={{ venta.id }}">Duplicar</a>
+                        {% if es_admin %}
+                        <a class="btn btn-sm btn-outline-secondary"
+                           href="/ventas/{{ venta.id }}/editar?fecha={{ fecha_consulta }}">Modificar</a>
+                        {% endif %}
+                    </div>
                 </td>
             </tr>
             {% else %}

@@ -159,13 +159,13 @@ class SalesRepositoryPort(QueryRepository, Protocol):
         base_price_id: int,
         color_id: int,
         numero_vendido: Decimal,
-        precio_base: float,
         precio_vendido: float,
         comision: Decimal,
         fecha: date,
         segundo_vendedor_id: int = None,
         segunda_comision: Decimal = Decimal("0"),
         product_description: str = None,
+        puesto_muestra_id: int = None,
     ) -> None: ...
 
     def eliminar_venta(self, venta_id: int) -> Any: ...

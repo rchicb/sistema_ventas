@@ -388,6 +388,75 @@ def init_db():
         )
         """,
         """
+        ALTER TABLE seller_payment_sales
+        ADD COLUMN IF NOT EXISTS commission_paid NUMERIC(10, 2)
+        """,
+        """
+        UPDATE seller_payment_sales paid_sale
+        SET commission_paid = commission.commission
+        FROM sales_commissions commission
+        WHERE commission.sale_id = paid_sale.sale_id
+          AND commission.seller_id = paid_sale.seller_id
+          AND paid_sale.commission_paid IS NULL
+        """,
+        """
+        UPDATE seller_payment_sales
+        SET commission_paid = 0
+        WHERE commission_paid IS NULL
+        """,
+        """
+        ALTER TABLE seller_payment_sales
+        ALTER COLUMN commission_paid SET DEFAULT 0,
+        ALTER COLUMN commission_paid SET NOT NULL
+        """,
+        """
+        ALTER TABLE seller_payment_sales
+        DROP CONSTRAINT IF EXISTS seller_payment_sales_sale_id_seller_id_fkey
+        """,
+        """
+        DO $$
+        BEGIN
+            IF NOT EXISTS (
+                SELECT 1 FROM pg_constraint
+                WHERE conrelid = 'seller_payment_sales'::regclass
+                  AND conname = 'seller_payment_sales_sale_id_fkey'
+            ) THEN
+                ALTER TABLE seller_payment_sales
+                ADD CONSTRAINT seller_payment_sales_sale_id_fkey
+                FOREIGN KEY (sale_id) REFERENCES sales(id) ON DELETE CASCADE;
+            END IF;
+            IF NOT EXISTS (
+                SELECT 1 FROM pg_constraint
+                WHERE conrelid = 'seller_payment_sales'::regclass
+                  AND conname = 'seller_payment_sales_seller_id_fkey'
+            ) THEN
+                ALTER TABLE seller_payment_sales
+                ADD CONSTRAINT seller_payment_sales_seller_id_fkey
+                FOREIGN KEY (seller_id) REFERENCES seller(id) ON DELETE RESTRICT;
+            END IF;
+            IF EXISTS (
+                SELECT 1 FROM pg_constraint
+                WHERE conrelid = 'seller_payment_sales'::regclass
+                  AND conname = 'seller_payment_sales_pkey'
+                  AND pg_get_constraintdef(oid)
+                      <> 'PRIMARY KEY (seller_payment_id, sale_id, seller_id)'
+            ) THEN
+                ALTER TABLE seller_payment_sales
+                DROP CONSTRAINT seller_payment_sales_pkey;
+            END IF;
+            IF NOT EXISTS (
+                SELECT 1 FROM pg_constraint
+                WHERE conrelid = 'seller_payment_sales'::regclass
+                  AND conname = 'seller_payment_sales_pkey'
+            ) THEN
+                ALTER TABLE seller_payment_sales
+                ADD CONSTRAINT seller_payment_sales_pkey
+                PRIMARY KEY (seller_payment_id, sale_id, seller_id);
+            END IF;
+        END;
+        $$
+        """,
+        """
         CREATE TABLE IF NOT EXISTS app_data_migrations (
             version VARCHAR(100) PRIMARY KEY,
             applied_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
