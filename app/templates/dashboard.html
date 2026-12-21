@@ -23,7 +23,6 @@
                     </div>
                     <input type="hidden" id="filtro-todos" name="todos" value="{{ 'true' if filtro_todos else 'false' }}">
                     <input type="hidden" id="pago-vendedor-filtro" name="pago_vendedor_id" value="{{ vendedor_pago_seleccionado or '' }}">
-                    <input type="hidden" id="pago-fecha-filtro" name="pago_fecha_venta" value="{{ pago_fecha_ventas.isoformat() if pago_fecha_ventas else '' }}">
                     <input type="hidden" id="filtro-aplicado" name="filtro_aplicado" value="false">
                     <div class="col-12 col-md-3" id="filtro-dia">
                         <label for="fecha" class="form-label">Fecha</label>
@@ -236,9 +235,20 @@
         {% endif %}
 
         {% if es_admin %}<div class="card shadow-sm mb-4">
-            <div class="card-header bg-white"><h5 class="mb-0">Registrar pago de vendedor</h5><small class="text-muted">Seleccione las ventas que se están pagando; el total se calcula con sus comisiones pendientes.</small></div>
+            <div class="card-header bg-white"><h5 class="mb-0">Registrar pago de vendedor</h5><small class="text-muted">Seleccione una o varias fechas y pague todo el saldo pendiente. Si una venta tiene dos vendedores, quedará parcial hasta pagar ambas comisiones.</small></div>
             <div class="card-body">
                 <form action="/vendedores/pagos" method="POST" class="row g-3 align-items-end">
+                    <input type="hidden" name="reporte_fecha" value="{{ filtro_fecha }}">
+                    <input type="hidden" name="reporte_mes" value="{{ filtro_mes }}">
+                    <input type="hidden" name="reporte_fecha_inicio" value="{{ filtro_fecha_inicio }}">
+                    <input type="hidden" name="reporte_fecha_fin" value="{{ filtro_fecha_fin }}">
+                    <input type="hidden" name="reporte_todos" value="{{ 'true' if filtro_todos else 'false' }}">
+                    {% if vendedor_pago_seleccionado %}
+                    <input type="hidden" name="pago_vendedor_id" value="{{ vendedor_pago_seleccionado }}">
+                    {% endif %}
+                    {% if vendedor_seleccionado %}
+                    <input type="hidden" name="reporte_vendedor_id" value="{{ vendedor_seleccionado }}">
+                    {% endif %}
                     <div class="col-12 col-md-3">
                         <label class="form-label">Vendedor</label>
                         <select id="pago-vendedor" name="vendedor_id" class="form-select" required>
@@ -257,18 +267,28 @@
                     </div>
                     <div class="col-12">
                         <div class="row g-2 align-items-end mb-2">
-                            <div class="col-12 col-md-4">
-                                <label for="pago-filtro-fecha" class="form-label">Filtrar ventas por fecha (opcional)</label>
-                                <input id="pago-filtro-fecha" type="date" class="form-control"
-                                       value="{{ pago_fecha_ventas.isoformat() if pago_fecha_ventas else '' }}">
+                            <div class="col-12 col-md-3">
+                                <label for="pago-filtro-fecha-inicio" class="form-label">Desde</label>
+                                <input id="pago-filtro-fecha-inicio" type="date" class="form-control"
+                                       value="{{ pago_fecha_inicio }}">
+                            </div>
+                            <div class="col-12 col-md-3">
+                                <label for="pago-filtro-fecha-fin" class="form-label">Hasta</label>
+                                <input id="pago-filtro-fecha-fin" type="date" class="form-control"
+                                       value="{{ pago_fecha_fin }}">
                             </div>
                             <div class="col-12 col-md-3">
                                 <button id="aplicar-filtros-pago" class="btn btn-outline-primary w-100" type="button">
-                                    Aplicar filtro
+                                    Cargar pendientes
+                                </button>
+                            </div>
+                            <div class="col-12 col-md-3">
+                                <button id="seleccionar-pendientes-pago" class="btn btn-outline-secondary w-100" type="button">
+                                    Seleccionar todo el saldo
                                 </button>
                             </div>
                         </div>
-                        <label class="form-label">Ventas que se están pagando</label>
+                        <label class="form-label">Ventas pendientes en el período</label>
                         <div id="pago-ventas" class="border rounded p-2" aria-live="polite">
                             {% for venta in ventas_pendientes_pago %}
                             <label class="d-flex align-items-center gap-2 p-2 border-bottom">
@@ -358,19 +378,18 @@
         <div class="card shadow-sm mb-4">
             <div class="card-header bg-white">
                 <h5 class="mb-3">Historial de Ventas</h5>
+                <small class="d-block text-muted mb-2">El rango del historial puede ampliar el período principal; se conserva el vendedor seleccionado.</small>
                 <form id="filtros-historial-ventas" method="GET" action="/" class="row g-2 align-items-end">
                     <input type="hidden" name="fecha" value="{{ filtro_fecha }}">
                     <input type="hidden" name="mes" value="{{ filtro_mes }}">
                     <input type="hidden" name="fecha_inicio" value="{{ filtro_fecha_inicio }}">
                     <input type="hidden" name="fecha_fin" value="{{ filtro_fecha_fin }}">
                     <input type="hidden" name="todos" value="{{ 'true' if filtro_todos else 'false' }}">
-                    <input type="hidden" name="pago_vendedor_id" value="{{ vendedor_pago_seleccionado or '' }}">
-                    <input type="hidden" name="pago_fecha_venta" value="{{ pago_fecha_ventas.isoformat() if pago_fecha_ventas else '' }}">
                     {% if vendedor_seleccionado %}
                     <input type="hidden" name="vendedor_id" value="{{ vendedor_seleccionado }}">
                     {% endif %}
                     {% if es_admin %}
-                    <div class="col-12 col-md-4">
+                    <div class="col-12 col-md-3">
                         <label for="historial_vendedor_id" class="form-label">Vendedor</label>
                         <select id="historial_vendedor_id" name="historial_vendedor_id" class="form-select">
                             <option value="">Todos</option>
@@ -380,7 +399,7 @@
                         </select>
                     </div>
                     {% endif %}
-                    <div class="col-12 col-md-4">
+                    <div class="col-12 col-md-3">
                         <label for="estado_pago" class="form-label">Estado de pago</label>
                         <select id="estado_pago" name="estado_pago" class="form-select">
                             <option value="">Todos</option>
@@ -389,9 +408,24 @@
                             <option value="pendiente" {% if estado_pago_seleccionado == "pendiente" %}selected{% endif %}>Pendiente</option>
                         </select>
                     </div>
-                    <div class="col-12 col-md-4 d-flex gap-2">
-                        <button class="btn btn-primary" type="submit">Filtrar historial</button>
-                        <a class="btn btn-outline-secondary" href="/">Limpiar</a>
+                    <div class="col-12 col-md-3">
+                        <label for="historial_fecha_inicio" class="form-label">Desde</label>
+                        <input id="historial_fecha_inicio" name="historial_fecha_inicio" type="date"
+                               class="form-control">
+                    </div>
+                    <div class="col-12 col-md-3">
+                        <label for="historial_fecha_fin" class="form-label">Hasta</label>
+                        <input id="historial_fecha_fin" name="historial_fecha_fin" type="date"
+                               class="form-control">
+                    </div>
+                    <div class="col-12 col-md-6">
+                        <label for="historial_busqueda" class="form-label">Código, producto, descripción o empresa</label>
+                        <input id="historial_busqueda" name="busqueda" type="search" maxlength="100"
+                               class="form-control" placeholder="Buscar en ventas">
+                    </div>
+                    <div class="col-12 col-md-6 d-flex gap-2">
+                        <button class="btn btn-primary" type="submit">Filtrar tabla</button>
+                        <button id="limpiar-filtros-historial" class="btn btn-outline-secondary" type="button">Limpiar filtros</button>
                     </div>
                 </form>
             </div>
@@ -400,69 +434,7 @@
                     <thead class="table-light">
                         <tr><th>Fecha</th>{% if es_admin %}<th>Vendedor(es)</th>{% endif %}<th>Código</th><th>Talla</th><th>Color</th>{% if es_admin %}<th>Costo Base</th>{% endif %}<th>Precio Venta</th><th>Comisión total</th><th>Estado de pago</th>{% if es_admin %}<th>Utilidad Neta</th>{% endif %}<th>Acciones</th></tr>
                     </thead>
-                    <tbody>
-                        {% for v in ventas %}
-                        <tr class="{% if v.estado_pago == 'pagado' %}table-success venta-pagada{% elif v.estado_pago == 'parcial' %}table-warning venta-pago-parcial{% endif %}">
-                            <td>{{ v.fecha }}</td>
-                            {% if es_admin %}
-                            <td>
-                                {% for vendedor in v.vendedores %}
-                                {% if vendedor.pagado %}<strong>{{ vendedor.nombre }}</strong>{% else %}{{ vendedor.nombre }}{% endif %}{% if not loop.last %}, {% endif %}
-                                {% endfor %}
-                            </td>
-                            {% endif %}
-                            <td>{{ v.codigo }}</td>
-                            <td><span class="badge bg-secondary">{{ v.talla }}</span></td>
-                            <td>{{ v.color or "-" }}</td>
-                            {% if es_admin %}<td>GTQ{{ "%.2f"|format(v.base) }}</td>{% endif %}
-                            <td class="text-primary fw-bold">GTQ{{ "%.2f"|format(v.vendido) }}</td>
-                            <td class="text-danger">GTQ{{ "%.2f"|format(v.comision) }}</td>
-                            <td>
-                                <span class="badge {% if v.estado_pago == 'pagado' %}bg-success{% elif v.estado_pago == 'parcial' %}bg-warning text-dark{% else %}bg-secondary{% endif %}">
-                                    {% if v.estado_pago == "pagado" %}Pagado{% elif v.estado_pago == "parcial" %}Pago parcial{% else %}Pendiente{% endif %}
-                                </span>
-                            </td>
-                            {% if es_admin %}
-                            <td class="{% if v.utilidad < 0 %}text-danger{% else %}text-success{% endif %} fw-bold">GTQ{{ "%.2f"|format(v.utilidad) }}</td>
-                            {% endif %}
-                            <td>
-                                <div class="d-flex flex-column flex-md-row gap-2">
-                                    <a class="btn btn-sm btn-outline-secondary" href="/ventas?duplicar_id={{ v.id }}">Duplicar</a>
-                                    {% if es_admin %}
-                                    <a class="btn btn-sm btn-outline-primary" href="/ventas/{{ v.id }}/editar?fecha={{ filtro_fecha }}&mes={{ filtro_mes }}&fecha_inicio={{ filtro_fecha_inicio }}&fecha_fin={{ filtro_fecha_fin }}{% if filtro_todos %}&todos=true{% endif %}{% if vendedor_seleccionado %}&vendedor_id={{ vendedor_seleccionado }}{% endif %}">Modificar</a>
-                                    <form action="/ventas/{{ v.id }}/eliminar" method="POST"
-                                          onsubmit="return confirm('¿Eliminar esta venta y sus comisiones? Esta acción no se puede deshacer.');">
-                                        <input type="hidden" name="reporte_fecha" value="{{ filtro_fecha }}">
-                                        <input type="hidden" name="reporte_mes" value="{{ filtro_mes }}">
-                                        <input type="hidden" name="reporte_fecha_inicio" value="{{ filtro_fecha_inicio }}">
-                                        <input type="hidden" name="reporte_fecha_fin" value="{{ filtro_fecha_fin }}">
-                                        <input type="hidden" name="reporte_todos" value="{{ 'true' if filtro_todos else 'false' }}">
-                                        {% if vendedor_seleccionado %}<input type="hidden" name="reporte_vendedor_id" value="{{ vendedor_seleccionado }}">{% endif %}
-                                        <button class="btn btn-sm btn-outline-danger w-100" type="submit">Eliminar</button>
-                                    </form>
-                                    {% endif %}
-                                </div>
-                            </td>
-                        </tr>
-                        {% else %}
-                        <tr><td colspan="{{ 11 if es_admin else 8 }}" class="text-center text-muted py-4">No hay ventas para este período.</td></tr>
-                        {% endfor %}
-                    </tbody>
-                    <tfoot class="table-light fw-semibold">
-                        <tr>
-                            <td colspan="{{ 6 if es_admin else 4 }}">Totales del filtro · {{ total_ventas_historial }} venta(s)</td>
-                            <td>GTQ{{ "%.2f"|format(total_precio_historial) }}</td>
-                            <td>
-                                GTQ{{ "%.2f"|format(total_comision_historial) }}
-                                {% if vendedor_comision_historial is not none %}
-                                <small class="d-block text-muted">Pagado: GTQ{{ "%.2f"|format(total_comision_pagada_historial) }}</small>
-                                {% endif %}
-                            </td>
-                            <td></td>
-                            {% if es_admin %}<td>GTQ{{ "%.2f"|format(total_utilidad_historial) }}</td>{% endif %}
-                            <td></td>
-                        </tr>
-                    </tfoot>
+                    {% include "partials/historial_ventas_tabla.html" %}
                 </table>
             </div>
         </div>
@@ -516,7 +488,6 @@
         const filtroTodos = document.getElementById("filtro-todos");
         const filtrosReporte = document.getElementById("filtros-reporte");
         const filtroPagoVendedor = document.getElementById("pago-vendedor-filtro");
-        const filtroPagoFecha = document.getElementById("pago-fecha-filtro");
         const filtroAplicado = document.getElementById("filtro-aplicado");
         const camposPeriodo = {
             fecha: [document.getElementById("fecha")],
@@ -547,17 +518,10 @@
         }
         tipoPeriodo.addEventListener("change", function () {
             mostrarCampoPeriodo();
-            if (tipoPeriodo.value !== "fecha") {
-                document.getElementById("pago-filtro-fecha").value = "";
-            }
-        });
-        camposPeriodo.fecha[0].addEventListener("change", function () {
-            document.getElementById("pago-filtro-fecha").value = this.value;
         });
         filtrosReporte.addEventListener("submit", function () {
             filtroTodos.value = tipoPeriodo.value ? "false" : "true";
             filtroPagoVendedor.value = document.getElementById("pago-vendedor").value;
-            filtroPagoFecha.value = document.getElementById("pago-filtro-fecha").value;
             for (const tipo of Object.keys(camposPeriodo)) {
                 for (const campo of camposPeriodo[tipo]) {
                     if (tipo !== tipoPeriodo.value) campo.disabled = true;
@@ -568,10 +532,72 @@
         });
         const filtrosHistorialVentas = document.getElementById("filtros-historial-ventas");
         const vendedorHistorial = document.getElementById("historial_vendedor_id");
-        if (filtrosHistorialVentas && vendedorHistorial) {
-            filtrosHistorialVentas.addEventListener("submit", function () {
-                if (!vendedorHistorial.value) vendedorHistorial.disabled = true;
+        if (filtrosHistorialVentas) {
+            const botonFiltrarHistorial = filtrosHistorialVentas.querySelector(
+                'button[type="submit"]'
+            );
+            filtrosHistorialVentas.addEventListener("submit", async function (event) {
+                event.preventDefault();
+                const inicio = document.getElementById("historial_fecha_inicio").value;
+                const fin = document.getElementById("historial_fecha_fin").value;
+                if (Boolean(inicio) !== Boolean(fin)) {
+                    alert("Seleccione ambas fechas para filtrar el historial.");
+                    return;
+                }
+                if (inicio && inicio > fin) {
+                    alert("La fecha inicial no puede ser posterior a la fecha final.");
+                    return;
+                }
+
+                const parametros = new URLSearchParams();
+                new FormData(filtrosHistorialVentas).forEach((valor, nombre) => {
+                    if (valor !== "") parametros.append(nombre, valor);
+                });
+                botonFiltrarHistorial.disabled = true;
+                const textoOriginal = botonFiltrarHistorial.textContent;
+                botonFiltrarHistorial.textContent = "Filtrando...";
+                try {
+                    const respuesta = await fetch(
+                        `/ventas/historial/tabla?${parametros.toString()}`
+                    );
+                    const contenido = await respuesta.text();
+                    if (!respuesta.ok) {
+                        let mensaje = "No se pudo filtrar el historial de ventas.";
+                        try {
+                            mensaje = JSON.parse(contenido).detail || mensaje;
+                        } catch (error) {
+                            mensaje = contenido || mensaje;
+                        }
+                        throw new Error(mensaje);
+                    }
+                    const documento = new DOMParser().parseFromString(
+                        `<table>${contenido}</table>`,
+                        "text/html"
+                    );
+                    const nuevoCuerpo = documento.querySelector("#historial-ventas-body");
+                    const nuevoPie = documento.querySelector("#historial-ventas-footer");
+                    if (!nuevoCuerpo || !nuevoPie) {
+                        throw new Error("La respuesta del historial no tiene el formato esperado.");
+                    }
+                    document.getElementById("historial-ventas-body").replaceWith(nuevoCuerpo);
+                    document.getElementById("historial-ventas-footer").replaceWith(nuevoPie);
+                } catch (error) {
+                    alert(error.message || "Ocurrió un error al filtrar el historial.");
+                } finally {
+                    botonFiltrarHistorial.disabled = false;
+                    botonFiltrarHistorial.textContent = textoOriginal;
+                }
             });
+            document.getElementById("limpiar-filtros-historial").addEventListener(
+                "click", function () {
+                    document.getElementById("historial_fecha_inicio").value = "";
+                    document.getElementById("historial_fecha_fin").value = "";
+                    document.getElementById("historial_busqueda").value = "";
+                    if (vendedorHistorial) vendedorHistorial.selectedIndex = 0;
+                    document.getElementById("estado_pago").selectedIndex = 0;
+                    filtrosHistorialVentas.requestSubmit();
+                }
+            );
         }
         mostrarCampoPeriodo();
         if (document.body.dataset.reportUpdated === "true") {
@@ -587,14 +613,89 @@
         const pagoVendedor = document.getElementById("pago-vendedor");
         const pagoVentas = document.getElementById("pago-ventas");
         const pagoTotal = document.getElementById("pago-total");
-        const pagoFiltroFecha = document.getElementById("pago-filtro-fecha");
+        const pagoFechaInicio = document.getElementById("pago-filtro-fecha-inicio");
+        const pagoFechaFin = document.getElementById("pago-filtro-fecha-fin");
         const aplicarFiltrosPago = document.getElementById("aplicar-filtros-pago");
-        if (pagoVendedor && pagoVentas && pagoTotal && pagoFiltroFecha && aplicarFiltrosPago) {
+        const seleccionarPendientesPago = document.getElementById("seleccionar-pendientes-pago");
+        if (
+            pagoVendedor && pagoVentas && pagoTotal && pagoFechaInicio && pagoFechaFin &&
+            aplicarFiltrosPago && seleccionarPendientesPago
+        ) {
             function actualizarTotalPago() {
                 const total = Array.from(
                     pagoVentas.querySelectorAll(".pago-venta-checkbox:checked")
                 ).reduce((suma, checkbox) => suma + Number(checkbox.dataset.comision), 0);
                 pagoTotal.textContent = total.toFixed(2);
+            }
+            function actualizarBotonSeleccion() {
+                const checkboxes = pagoVentas.querySelectorAll(".pago-venta-checkbox");
+                const seleccionadas = pagoVentas.querySelectorAll(".pago-venta-checkbox:checked");
+                seleccionarPendientesPago.textContent =
+                    checkboxes.length > 0 && checkboxes.length === seleccionadas.length
+                        ? "Quitar selección"
+                        : "Seleccionar todo el saldo";
+            }
+            function agregarVentaPendiente(venta) {
+                const fila = document.createElement("label");
+                fila.className = "d-flex align-items-center gap-2 p-2 border-bottom";
+                const checkbox = document.createElement("input");
+                checkbox.className = "form-check-input m-0 pago-venta-checkbox";
+                checkbox.type = "checkbox";
+                checkbox.name = "venta_ids";
+                checkbox.value = venta.id;
+                checkbox.dataset.comision = venta.comision;
+                const detalle = document.createElement("span");
+                detalle.textContent =
+                    `Venta #${venta.id} · ${venta.fecha} · ${venta.empresa} ${venta.codigo}` +
+                    ` · Talla ${venta.talla || "-"} · Número ${venta.numero}` +
+                    ` · ${venta.color || "Sin color"} · Comisión GTQ${venta.comision.toFixed(2)}`;
+                fila.append(checkbox, detalle);
+                pagoVentas.append(fila);
+            }
+            async function cargarVentasPendientes() {
+                const inicio = pagoFechaInicio.value;
+                const fin = pagoFechaFin.value;
+                if (Boolean(inicio) !== Boolean(fin)) {
+                    alert("Seleccione ambas fechas para filtrar por rango.");
+                    return;
+                }
+                if (inicio && inicio > fin) {
+                    alert("La fecha inicial no puede ser posterior a la fecha final.");
+                    return;
+                }
+                const parametros = new URLSearchParams({ vendedor_id: pagoVendedor.value });
+                if (inicio) {
+                    parametros.set("fecha_inicio", inicio);
+                    parametros.set("fecha_fin", fin);
+                }
+                aplicarFiltrosPago.disabled = true;
+                const textoOriginal = aplicarFiltrosPago.textContent;
+                aplicarFiltrosPago.textContent = "Cargando...";
+                try {
+                    const respuesta = await fetch(
+                        `/vendedores/pagos/ventas?${parametros.toString()}`
+                    );
+                    const datos = await respuesta.json();
+                    if (!respuesta.ok) {
+                        throw new Error(datos.detail || "No se pudieron cargar las ventas pendientes.");
+                    }
+                    pagoVentas.replaceChildren();
+                    if (datos.length === 0) {
+                        const aviso = document.createElement("p");
+                        aviso.className = "text-muted mb-0";
+                        aviso.textContent = "Este vendedor no tiene ventas pendientes en el período.";
+                        pagoVentas.append(aviso);
+                    } else {
+                        datos.forEach(agregarVentaPendiente);
+                    }
+                    actualizarTotalPago();
+                    actualizarBotonSeleccion();
+                } catch (error) {
+                    alert(error.message || "Ocurrió un error al cargar las ventas pendientes.");
+                } finally {
+                    aplicarFiltrosPago.disabled = false;
+                    aplicarFiltrosPago.textContent = textoOriginal;
+                }
             }
             pagoVentas.addEventListener("change", actualizarTotalPago);
             document.querySelector('form[action="/vendedores/pagos"]').addEventListener(
@@ -605,35 +706,21 @@
                     }
                 }
             );
-            pagoFiltroFecha.addEventListener("change", function () {
-                if (this.value) {
-                    tipoPeriodo.value = "fecha";
-                    camposPeriodo.fecha[0].value = this.value;
-                    mostrarCampoPeriodo();
-                }
-            });
-            aplicarFiltrosPago.addEventListener("click", function () {
-                if (window.Swal) {
-                    Swal.fire({
-                        title: "Aplicando filtro...",
-                        text: "Actualizando el reporte completo.",
-                        allowOutsideClick: false,
-                        allowEscapeKey: false,
-                        didOpen: () => Swal.showLoading()
-                    });
-                }
-                tipoPeriodo.value = pagoFiltroFecha.value
-                    ? "fecha"
-                    : tipoPeriodo.value;
-                if (pagoFiltroFecha.value) {
-                    camposPeriodo.fecha[0].value = pagoFiltroFecha.value;
-                }
-                filtroPagoVendedor.value = pagoVendedor.value;
-                filtroPagoFecha.value = pagoFiltroFecha.value;
-                filtroAplicado.value = "true";
-                setTimeout(() => filtrosReporte.requestSubmit(), 100);
+            pagoVentas.addEventListener("change", actualizarBotonSeleccion);
+            pagoVendedor.addEventListener("change", cargarVentasPendientes);
+            aplicarFiltrosPago.addEventListener("click", cargarVentasPendientes);
+            seleccionarPendientesPago.addEventListener("click", function () {
+                const checkboxes = pagoVentas.querySelectorAll(".pago-venta-checkbox");
+                const todasSeleccionadas = checkboxes.length > 0 &&
+                    Array.from(checkboxes).every(checkbox => checkbox.checked);
+                checkboxes.forEach(checkbox => {
+                    checkbox.checked = !todasSeleccionadas;
+                });
+                actualizarTotalPago();
+                actualizarBotonSeleccion();
             });
             actualizarTotalPago();
+            actualizarBotonSeleccion();
         }
     </script>
 {% endblock %}
