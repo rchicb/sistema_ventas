@@ -1,0 +1,63 @@
+<tbody id="historial-ventas-body">
+    {% for v in ventas %}
+    <tr class="{% if v.estado_pago == 'pagado' %}table-success venta-pagada{% elif v.estado_pago == 'parcial' %}table-warning venta-pago-parcial{% endif %}">
+        <td>{{ v.fecha }}</td>
+        {% if es_admin %}
+        <td>
+            {% for vendedor in v.vendedores %}
+            {% if vendedor.pagado %}<strong>{{ vendedor.nombre }}</strong>{% else %}{{ vendedor.nombre }}{% endif %}{% if not loop.last %}, {% endif %}
+            {% endfor %}
+        </td>
+        {% endif %}
+        <td>{{ v.codigo }}</td>
+        <td><span class="badge bg-secondary">{{ v.talla }}</span></td>
+        <td>{{ v.color or "-" }}</td>
+        {% if es_admin %}<td>GTQ{{ "%.2f"|format(v.base) }}</td>{% endif %}
+        <td class="text-primary fw-bold">GTQ{{ "%.2f"|format(v.vendido) }}</td>
+        <td class="text-danger">GTQ{{ "%.2f"|format(v.comision) }}</td>
+        <td>
+            <span class="badge {% if v.estado_pago == 'pagado' %}bg-success{% elif v.estado_pago == 'parcial' %}bg-warning text-dark{% else %}bg-secondary{% endif %}">
+                {% if v.estado_pago == "pagado" %}Pagado{% elif v.estado_pago == "parcial" %}Pago parcial{% else %}Pendiente{% endif %}
+            </span>
+        </td>
+        {% if es_admin %}
+        <td class="{% if v.utilidad < 0 %}text-danger{% else %}text-success{% endif %} fw-bold">GTQ{{ "%.2f"|format(v.utilidad) }}</td>
+        {% endif %}
+        <td>
+            <div class="d-flex flex-column flex-md-row gap-2">
+                <a class="btn btn-sm btn-outline-secondary" href="/ventas?duplicar_id={{ v.id }}">Duplicar</a>
+                {% if es_admin %}
+                <a class="btn btn-sm btn-outline-primary" href="/ventas/{{ v.id }}/editar?fecha={{ filtro_fecha }}&mes={{ filtro_mes }}&fecha_inicio={{ filtro_fecha_inicio }}&fecha_fin={{ filtro_fecha_fin }}{% if filtro_todos %}&todos=true{% endif %}{% if vendedor_seleccionado %}&vendedor_id={{ vendedor_seleccionado }}{% endif %}">Modificar</a>
+                <form action="/ventas/{{ v.id }}/eliminar" method="POST"
+                      onsubmit="return confirm('¿Eliminar esta venta y sus comisiones? Esta acción no se puede deshacer.');">
+                    <input type="hidden" name="reporte_fecha" value="{{ filtro_fecha }}">
+                    <input type="hidden" name="reporte_mes" value="{{ filtro_mes }}">
+                    <input type="hidden" name="reporte_fecha_inicio" value="{{ filtro_fecha_inicio }}">
+                    <input type="hidden" name="reporte_fecha_fin" value="{{ filtro_fecha_fin }}">
+                    <input type="hidden" name="reporte_todos" value="{{ 'true' if filtro_todos else 'false' }}">
+                    {% if vendedor_seleccionado %}<input type="hidden" name="reporte_vendedor_id" value="{{ vendedor_seleccionado }}">{% endif %}
+                    <button class="btn btn-sm btn-outline-danger w-100" type="submit">Eliminar</button>
+                </form>
+                {% endif %}
+            </div>
+        </td>
+    </tr>
+    {% else %}
+    <tr><td colspan="{{ 11 if es_admin else 8 }}" class="text-center text-muted py-4">No hay ventas para este período.</td></tr>
+    {% endfor %}
+</tbody>
+<tfoot id="historial-ventas-footer" class="table-light fw-semibold">
+    <tr>
+        <td colspan="{{ 6 if es_admin else 4 }}">Totales del filtro · {{ total_ventas_historial }} venta(s)</td>
+        <td>GTQ{{ "%.2f"|format(total_precio_historial) }}</td>
+        <td>
+            GTQ{{ "%.2f"|format(total_comision_historial) }}
+            {% if vendedor_comision_historial is not none %}
+            <small class="d-block text-muted">Pagado: GTQ{{ "%.2f"|format(total_comision_pagada_historial) }}</small>
+            {% endif %}
+        </td>
+        <td></td>
+        {% if es_admin %}<td>GTQ{{ "%.2f"|format(total_utilidad_historial) }}</td>{% endif %}
+        <td></td>
+    </tr>
+</tfoot>

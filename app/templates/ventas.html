@@ -5,10 +5,14 @@
 {% block extra_head %}
     <link href="/static/mobile-forms.css" rel="stylesheet">
 {% endblock %}
-{% block body_attributes %}data-existencia-baja="{{ 'true' if existencia_baja else 'false' }}"{% endblock %}
+{% block body_attributes %}data-existencia-baja="{{ 'true' if existencia_baja else 'false' }}" data-existencia-agotada="{{ 'true' if existencia_agotada else 'false' }}"{% endblock %}
 {% block content %}
     <main class="container mb-5">
-        {% if existencia_baja %}
+        {% if existencia_agotada %}
+        <div class="alert alert-danger" role="alert">
+            Se vendió el último par. Ya no queda existencia de este producto, talla y color.
+        </div>
+        {% elif existencia_baja %}
         <div class="alert alert-warning" role="alert">
             Atención: después de esta venta queda un par en existencia para este producto, talla y color.
         </div>
@@ -159,7 +163,13 @@
 {% endblock %}
 {% block scripts %}
     <script>
-        if (document.body.dataset.existenciaBaja === "true" && window.Swal) {
+        if (document.body.dataset.existenciaAgotada === "true" && window.Swal) {
+            Swal.fire({
+                icon: "error",
+                title: "Existencia agotada",
+                text: "Se vendió el último par. Ya no queda existencia de este producto, talla y color."
+            });
+        } else if (document.body.dataset.existenciaBaja === "true" && window.Swal) {
             Swal.fire({
                 icon: "warning",
                 title: "Existencia baja",

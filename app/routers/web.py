@@ -50,6 +50,7 @@ def url_reporte_ventas(
     fecha_fin=None,
     vendedor_id=None,
     todos=False,
+    pago_vendedor_id=None,
 ):
     filtros = {
         nombre: valor
@@ -59,6 +60,7 @@ def url_reporte_ventas(
             ("fecha_inicio", fecha_inicio),
             ("fecha_fin", fecha_fin),
             ("vendedor_id", vendedor_id),
+            ("pago_vendedor_id", pago_vendedor_id),
             ("todos", "true" if todos else None),
         )
         if valor not in (None, "")
@@ -83,6 +85,50 @@ def url_inventario(
     }
     return f"/inventario?{urlencode(filtros)}" if filtros else "/inventario"
 
+
+def _resolver_periodo_reporte(fecha, mes, fecha_inicio, fecha_fin):
+    if bool(fecha_inicio) != bool(fecha_fin):
+        raise HTTPException(
+            status_code=400,
+            detail="Seleccione una fecha inicial y una fecha final para el rango.",
+        )
+    cantidad_periodos = sum(
+        (bool(fecha), bool(mes), bool(fecha_inicio and fecha_fin))
+    )
+    if cantidad_periodos > 1:
+        raise HTTPException(
+            status_code=400, detail="Seleccione solo un filtro: día, mes o rango."
+        )
+
+    inicio_periodo = fin_periodo = None
+    try:
+        if fecha:
+            inicio_periodo = date.fromisoformat(fecha)
+            fin_periodo = inicio_periodo + timedelta(days=1)
+        elif mes:
+            primer_dia = date.fromisoformat(f"{mes}-01")
+            siguiente_mes = (
+                date(primer_dia.year + 1, 1, 1)
+                if primer_dia.month == 12
+                else date(primer_dia.year, primer_dia.month + 1, 1)
+            )
+            inicio_periodo, fin_periodo = primer_dia, siguiente_mes
+        elif fecha_inicio and fecha_fin:
+            inicio_periodo = date.fromisoformat(fecha_inicio)
+            fecha_final = date.fromisoformat(fecha_fin)
+            if inicio_periodo > fecha_final:
+                raise HTTPException(
+                    status_code=400,
+                    detail="La fecha inicial no puede ser posterior a la fecha final.",
+                )
+            fin_periodo = fecha_final + timedelta(days=1)
+    except (ValueError, TypeError, OverflowError):
+        raise HTTPException(
+            status_code=400, detail="El filtro de fecha, mes o rango no es válido."
+        )
+    return inicio_periodo, fin_periodo
+
+
 @router.get("/")
 def dashboard(
     request: Request,
@@ -95,7 +141,6 @@ def dashboard(
     historial_vendedor_id: int = None,
     estado_pago: str = "",
     pago_vendedor_id: int = None,
-    pago_fecha_venta: str = "",
     filtro_aplicado: bool = False,
     venta_repo: SalesRepositoryPort = Depends(get_venta_repo),
     base_repo: CatalogRepositoryPort = Depends(get_catalog_repo),
@@ -141,45 +186,9 @@ def dashboard(
         vendedor_id = usuario["seller_id"]
         historial_vendedor_id = None
 
-    if bool(fecha_inicio) != bool(fecha_fin):
-        raise HTTPException(
-            status_code=400,
-            detail="Seleccione una fecha inicial y una fecha final para el rango.",
-        )
-    cantidad_periodos = sum(
-        (bool(fecha), bool(mes), bool(fecha_inicio and fecha_fin))
+    inicio_periodo, fin_periodo = _resolver_periodo_reporte(
+        fecha, mes, fecha_inicio, fecha_fin
     )
-    if cantidad_periodos > 1:
-        raise HTTPException(
-            status_code=400, detail="Seleccione solo un filtro: día, mes o rango."
-        )
-
-    inicio_periodo = fin_periodo = None
-    try:
-        if fecha:
-            inicio_periodo = date.fromisoformat(fecha)
-            fin_periodo = inicio_periodo + timedelta(days=1)
-        elif mes:
-            primer_dia = date.fromisoformat(f"{mes}-01")
-            siguiente_mes = (
-                date(primer_dia.year + 1, 1, 1)
-                if primer_dia.month == 12
-                else date(primer_dia.year, primer_dia.month + 1, 1)
-            )
-            inicio_periodo, fin_periodo = primer_dia, siguiente_mes
-        elif fecha_inicio and fecha_fin:
-            inicio_periodo = date.fromisoformat(fecha_inicio)
-            fecha_final = date.fromisoformat(fecha_fin)
-            if inicio_periodo > fecha_final:
-                raise HTTPException(
-                    status_code=400,
-                    detail="La fecha inicial no puede ser posterior a la fecha final.",
-                )
-            fin_periodo = fecha_final + timedelta(days=1)
-    except (ValueError, TypeError, OverflowError):
-        raise HTTPException(
-            status_code=400, detail="El filtro de fecha, mes o rango no es válido."
-        )
 
     raw_ventas = venta_repo.obtener_reporte_ganancias(
         inicio_periodo, fin_periodo, vendedor_id
@@ -275,17 +284,6 @@ def dashboard(
         if pago_vendedor_id is not None
         else (vendedores[0][0] if vendedores else None)
     )
-    try:
-        fecha_filtro_pago = (
-            date.fromisoformat(pago_fecha_venta) if pago_fecha_venta else None
-        )
-    except ValueError:
-        raise HTTPException(
-            status_code=400, detail="La fecha del filtro de pagos no es válida."
-        )
-    fecha_ventas_pago = fecha_filtro_pago or (
-        date.fromisoformat(fecha) if fecha else None
-    )
     ventas_pendientes_pago = (
         venta_repo.obtener_ventas_pendientes_pago(
             vendedor_pago_seleccionado, inicio_periodo, fin_periodo
@@ -336,17 +334,141 @@ def dashboard(
         vendedor_seleccionado=vendedor_id,
         historial_vendedor_seleccionado=historial_vendedor_id,
         estado_pago_seleccionado=estado_pago,
-        pago_fecha_ventas=fecha_ventas_pago,
         filtro_aplicado=filtro_aplicado,
         administradores=administradores,
         ventas_pendientes_pago=ventas_pendientes_pago,
         vendedor_pago_seleccionado=vendedor_pago_seleccionado,
+        pago_fecha_inicio=(
+            inicio_periodo.isoformat() if inicio_periodo is not None else ""
+        ),
+        pago_fecha_fin=(
+            (fin_periodo - timedelta(days=1)).isoformat()
+            if fin_periodo is not None else ""
+        ),
         existencias_bajas=existencias_bajas,
         fecha_hoy=fecha_actual_guatemala().isoformat(),
         usuario=usuario,
         es_admin=es_admin,
     )
     return HTMLResponse(content=html_content)
+
+
+@router.get("/ventas/historial/tabla")
+def filtrar_historial_ventas(
+    fecha: str = "",
+    mes: str = "",
+    fecha_inicio: str = "",
+    fecha_fin: str = "",
+    todos: bool = False,
+    vendedor_id: int = None,
+    historial_vendedor_id: int = None,
+    estado_pago: str = "",
+    historial_fecha_inicio: str = "",
+    historial_fecha_fin: str = "",
+    busqueda: str = "",
+    venta_repo: SalesRepositoryPort = Depends(get_venta_repo),
+    usuario=Depends(usuario_actual),
+):
+    es_admin = usuario["role"] == "admin"
+    if not es_admin:
+        if not usuario["seller_id"]:
+            raise HTTPException(
+                status_code=403, detail="La cuenta no tiene vendedor asignado."
+            )
+        if vendedor_id is not None and vendedor_id != usuario["seller_id"]:
+            raise HTTPException(
+                status_code=403,
+                detail="No puede consultar reportes de otros vendedores.",
+            )
+        vendedor_id = usuario["seller_id"]
+        historial_vendedor_id = None
+
+    if estado_pago not in ("", "pagado", "parcial", "pendiente"):
+        raise HTTPException(
+            status_code=400, detail="El estado de pago seleccionado no es válido."
+        )
+    inicio_periodo, fin_periodo = _resolver_periodo_reporte(
+        fecha, mes, fecha_inicio, fecha_fin
+    )
+
+    if bool(historial_fecha_inicio) != bool(historial_fecha_fin):
+        raise HTTPException(
+            status_code=400,
+            detail="Seleccione ambas fechas para filtrar el historial.",
+        )
+    if len(busqueda) > 100:
+        raise HTTPException(
+            status_code=400, detail="La búsqueda no puede superar 100 caracteres."
+        )
+    try:
+        if historial_fecha_inicio:
+            inicio_historial = date.fromisoformat(historial_fecha_inicio)
+            fin_historial = date.fromisoformat(historial_fecha_fin)
+            if inicio_historial > fin_historial:
+                raise HTTPException(
+                    status_code=400,
+                    detail="La fecha inicial no puede ser posterior a la fecha final.",
+                )
+            inicio_periodo = inicio_historial
+            fin_periodo = fin_historial + timedelta(days=1)
+    except (ValueError, OverflowError):
+        raise HTTPException(
+            status_code=400, detail="El rango de fechas del historial no es válido."
+        )
+
+    raw_ventas = []
+    if inicio_periodo is None or fin_periodo is None or inicio_periodo < fin_periodo:
+        raw_ventas = venta_repo.obtener_reporte_ganancias(
+            inicio_periodo,
+            fin_periodo,
+            vendedor_id,
+            historial_vendedor_id,
+            estado_pago or None,
+            busqueda.strip() or None,
+        ) or []
+
+    ventas_procesadas, _, _, _ = procesar_reporte_ventas(raw_ventas)
+    total_ventas_historial = len(ventas_procesadas)
+    total_precio_historial = sum(venta["vendido"] for venta in ventas_procesadas)
+    total_utilidad_historial = sum(venta["utilidad"] for venta in ventas_procesadas)
+    vendedor_comision_historial = historial_vendedor_id or vendedor_id
+    total_comision_pagada_historial = 0.0
+    if vendedor_comision_historial is not None:
+        comision_asignada, total_comision_pagada_historial = (
+            venta_repo.obtener_resumen_comisiones_vendedor(
+                [venta["id"] for venta in ventas_procesadas],
+                vendedor_comision_historial,
+            )
+        )
+        total_comision_historial = max(
+            comision_asignada - total_comision_pagada_historial, 0
+        )
+    else:
+        total_comision_historial = sum(
+            venta["comision"] for venta in ventas_procesadas
+        )
+
+    return HTMLResponse(
+        content=templates.env.get_template(
+            "partials/historial_ventas_tabla.html"
+        ).render(
+            ventas=ventas_procesadas,
+            total_ventas_historial=total_ventas_historial,
+            total_precio_historial=total_precio_historial,
+            total_comision_historial=total_comision_historial,
+            total_comision_pagada_historial=total_comision_pagada_historial,
+            total_utilidad_historial=total_utilidad_historial,
+            vendedor_comision_historial=vendedor_comision_historial,
+            es_admin=es_admin,
+            filtro_fecha=fecha,
+            filtro_mes=mes,
+            filtro_fecha_inicio=fecha_inicio,
+            filtro_fecha_fin=fecha_fin,
+            filtro_todos=todos,
+            vendedor_seleccionado=vendedor_id,
+        )
+    )
+
 
 @router.get("/formularios")
 def mostrar_formularios(
@@ -1599,6 +1721,7 @@ def mostrar_ventas(
     vendedor_id: int = None,
     sucursal_id: int = None,
     existencia_baja: bool = False,
+    existencia_agotada: bool = False,
     venta_repo: SalesRepositoryPort = Depends(get_venta_repo),
     base_repo: CatalogRepositoryPort = Depends(get_catalog_repo),
     usuario=Depends(usuario_actual),
@@ -1813,6 +1936,7 @@ def mostrar_ventas(
         fecha_consulta=fecha_consulta.isoformat(),
         form_venta=form_venta,
         existencia_baja=existencia_baja,
+        existencia_agotada=existencia_agotada,
         es_admin=es_admin,
         usuario=usuario,
     )
@@ -1844,12 +1968,37 @@ def mostrar_historial_ventas_dia(
 def listar_ventas_pendientes_pago(
     vendedor_id: int,
     fecha: date = None,
+    fecha_inicio: date = None,
+    fecha_fin: date = None,
     venta_repo: SalesRepositoryPort = Depends(get_venta_repo),
     usuario=Depends(administrador_actual),
 ):
-    fecha_fin = fecha + timedelta(days=1) if fecha else None
+    if fecha and (fecha_inicio or fecha_fin):
+        raise HTTPException(
+            status_code=400,
+            detail="Use una fecha o un rango, no ambos.",
+        )
+    if fecha:
+        fecha_inicio = fecha
+        fecha_fin = fecha
+    if bool(fecha_inicio) != bool(fecha_fin):
+        raise HTTPException(
+            status_code=400,
+            detail="Seleccione una fecha inicial y una fecha final para el rango.",
+        )
+    if fecha_inicio and fecha_inicio > fecha_fin:
+        raise HTTPException(
+            status_code=400,
+            detail="La fecha inicial no puede ser posterior a la fecha final.",
+        )
+    try:
+        fecha_fin_exclusiva = (
+            fecha_fin + timedelta(days=1) if fecha_fin else None
+        )
+    except OverflowError:
+        raise HTTPException(status_code=400, detail="El rango de fechas no es válido.")
     ventas = venta_repo.obtener_ventas_pendientes_pago(
-        vendedor_id, fecha, fecha_fin
+        vendedor_id, fecha_inicio, fecha_fin_exclusiva
     ) or []
     return JSONResponse(
         [
@@ -1859,7 +2008,7 @@ def listar_ventas_pendientes_pago(
                 "empresa": venta[2],
                 "codigo": venta[3],
                 "talla": venta[4],
-                "numero": venta[5],
+                "numero": float(venta[5]) if venta[5] is not None else None,
                 "color": venta[6],
                 "comision": float(venta[7]),
             }
@@ -2069,6 +2218,8 @@ def registrar_venta(
     }
     if existencia_restante == 1:
         parametros_retorno["existencia_baja"] = "true"
+    elif existencia_restante == 0:
+        parametros_retorno["existencia_agotada"] = "true"
     return RedirectResponse(
         url="/ventas?" + urlencode(parametros_retorno),
         status_code=303,
@@ -2224,6 +2375,13 @@ def registrar_pago_vendedor(
     admin_user_id: int = Form(...),
     venta_ids: list[int] = Form(...),
     notas: str = Form(""),
+    reporte_fecha: str = Form(""),
+    reporte_mes: str = Form(""),
+    reporte_fecha_inicio: str = Form(""),
+    reporte_fecha_fin: str = Form(""),
+    reporte_todos: bool = Form(False),
+    reporte_vendedor_id: int = Form(None),
+    pago_vendedor_id: int = Form(None),
     venta_repo: SalesRepositoryPort = Depends(get_venta_repo),
     usuario=Depends(administrador_actual),
 ):
@@ -2233,7 +2391,18 @@ def registrar_pago_vendedor(
         )
     except ValueError as error:
         raise HTTPException(status_code=400, detail=str(error))
-    return RedirectResponse(url="/", status_code=303)
+    return RedirectResponse(
+        url=url_reporte_ventas(
+            fecha=reporte_fecha,
+            mes=reporte_mes,
+            fecha_inicio=reporte_fecha_inicio,
+            fecha_fin=reporte_fecha_fin,
+            vendedor_id=reporte_vendedor_id,
+            pago_vendedor_id=pago_vendedor_id,
+            todos=reporte_todos,
+        ),
+        status_code=303,
+    )
 
 @router.post("/vendedores/agregar")
 def agregar_vendedor(

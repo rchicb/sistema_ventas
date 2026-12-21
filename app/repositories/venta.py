@@ -143,7 +143,7 @@ class VentaRepository(BaseRepository):
         segunda_comision: Decimal = Decimal("0"),
         product_description: str = None,
         puesto_muestra_id: int = None,
-    ) -> int:
+    ) -> int | None:
         es_muestra = puesto_muestra_id is not None
         query = """
             INSERT INTO sales (
@@ -264,7 +264,7 @@ class VentaRepository(BaseRepository):
                         raise ValueError(
                             "El segundo vendedor no existe o está inactivo."
                         )
-        return existencia_restante
+        return existencia_restante if inventario_descontado else None
 
     def obtener_reporte_ganancias(
         self,
@@ -273,6 +273,7 @@ class VentaRepository(BaseRepository):
         vendedor_id=None,
         vendedor_historial_id=None,
         estado_pago=None,
+        busqueda=None,
     ):
         conditions = []
         params = []
@@ -307,6 +308,19 @@ class VentaRepository(BaseRepository):
                 """
             )
             params.append(estado_pago)
+        if busqueda:
+            patron_busqueda = f"%{busqueda.strip()}%"
+            conditions.append(
+                """
+                (
+                    c.name ILIKE %s
+                    OR p.code ILIKE %s
+                    OR p.description ILIKE %s
+                    OR s.product_description ILIKE %s
+                )
+                """
+            )
+            params.extend([patron_busqueda] * 4)
         where_clause = f"WHERE {' AND '.join(conditions)}" if conditions else ""
         query = f"""
             WITH commissions AS (
