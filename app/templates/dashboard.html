@@ -61,7 +61,7 @@
         <div class="alert alert-warning shadow-sm" role="alert">
             <h5 class="alert-heading">Atención: queda un par en existencia</h5>
             <ul class="mb-0">
-                {% for item in existencias_bajas %}
+                {% for item in existencias_bajas[:3] %}
                 <li>
                     {{ item[0] }} · Código {{ item[1] }} · Número
                     {% if item[3] == item[4] %}{{ item[3] }}{% else %}{{ item[3] }}–{{ item[4] }}{% endif %}
