@@ -2,6 +2,28 @@
 {% extends "base.html" %}
 
 {% block title %}Existencias bajas o agotadas{% endblock %}
+{% block extra_head %}
+    <style>
+        .alert-inventory-table {
+            min-width: max-content;
+            white-space: nowrap;
+        }
+        .alert-inventory-table th,
+        .alert-inventory-table td {
+            min-width: 4rem;
+            text-align: center;
+            vertical-align: middle;
+        }
+        .alert-inventory-table th:nth-child(-n+2),
+        .alert-inventory-table td:nth-child(-n+2) {
+            min-width: 7rem;
+            text-align: left;
+        }
+        .alert-inventory-table .size-column {
+            min-width: 5rem;
+        }
+    </style>
+{% endblock %}
 {% block content %}
     <main class="container mb-5">
         <div class="card shadow-sm mb-4">
@@ -59,6 +81,7 @@
                     </div>
                     <div class="col-12 d-flex flex-wrap gap-2">
                         <button type="submit" class="btn btn-primary">Consultar</button>
+                        <a href="{{ pdf_url }}" class="btn btn-success">Exportar PDF</a>
                         <a href="/inventario/alertas?sucursal_id={{ sucursal_seleccionada }}"
                            class="btn btn-outline-secondary">Limpiar filtros</a>
                         <a href="/" class="btn btn-outline-secondary">Volver al dashboard</a>
@@ -71,59 +94,82 @@
             <div class="card-header bg-white">
                 Bodega {{ sucursal_nombre }}
                 <small class="d-block text-muted">
-                    {{ detalles|length }} combinación(es) de producto, color y número.
+                    {{ alertas_count }} número(s) con existencia baja o agotada en
+                    {{ filas|length }} combinación(es) de producto y color.
+                    · Total en la matriz: {{ total_general }} pares.
                 </small>
             </div>
             <div class="card-body">
-                <div class="table-responsive">
-                    <table class="table table-striped align-middle">
-                        <thead>
-                            <tr>
-                                <th>Empresa</th>
-                                <th>Código</th>
-                                <th>Categoría</th>
-                                <th>Número(s)</th>
-                                <th>Color</th>
-                                <th>Existencia</th>
-                            </tr>
-                        </thead>
-                        <tbody>
-                            {% for item in detalles %}
-                            <tr>
-                                <td>{{ item.marca }}</td>
-                                <td>
-                                    {{ item.codigo }}
-                                    {% if item.descripcion %}
-                                    <small class="d-block text-muted">{{ item.descripcion }}</small>
-                                    {% endif %}
-                                </td>
-                                <td>{{ item.categoria }}</td>
-                                <td>
-                                    {% if item.size_start == item.size_end %}
-                                    {{ item.size_start }}
-                                    {% else %}
-                                    {{ item.size_start }}–{{ item.size_end }}
-                                    {% endif %}
-                                </td>
-                                <td>{{ item.color or "Sin color" }}</td>
-                                <td>
-                                    {% if item.cantidad == 0 %}
-                                    <span class="badge bg-danger">0 · Agotado</span>
-                                    {% else %}
-                                    <span class="badge bg-warning text-dark">{{ item.cantidad }} · Queda 1</span>
-                                    {% endif %}
-                                </td>
-                            </tr>
-                            {% else %}
-                            <tr>
-                                <td colspan="6" class="text-center text-muted py-4">
-                                    No hay productos con 1 par o sin existencia en esta bodega.
-                                </td>
-                            </tr>
-                            {% endfor %}
-                        </tbody>
-                    </table>
+                {% for seccion in secciones %}
+                <section class="mb-4">
+                    <h5 class="mb-2">{{ seccion.empresa }}</h5>
+                    {% for grupo in seccion.grupos_rangos %}
+                    <h6 class="mb-2 text-muted">Rangos: {{ grupo.rango_titulo }}</h6>
+                    <div class="table-responsive">
+                        <table class="table table-bordered table-sm table-striped align-middle alert-inventory-table">
+                            <thead>
+                                <tr>
+                                    <th>Código</th>
+                                    <th>Color</th>
+                                    {% for columna in grupo.columnas %}
+                                    <th class="size-column">
+                                        {{ columna.talla }}
+                                    </th>
+                                    {% endfor %}
+                                    <th>Total</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                {% for fila in grupo.filas %}
+                                <tr>
+                                    <td>
+                                        {{ fila.codigo }}
+                                        {% if fila.descripcion %}
+                                        <small class="d-block text-muted">{{ fila.descripcion }}</small>
+                                        {% endif %}
+                                    </td>
+                                    <td>{{ fila.color }}</td>
+                                    {% for cantidad in fila.cantidades %}
+                                    <td>
+                                        {% if cantidad is none %}
+                                        —
+                                        {% elif cantidad == 0 %}
+                                        <span class="badge bg-danger">{{ cantidad }}</span>
+                                        {% elif cantidad == 1 %}
+                                        <span class="badge bg-warning text-dark">{{ cantidad }}</span>
+                                        {% elif cantidad <= 3 %}
+                                        <span class="badge bg-primary">{{ cantidad }}</span>
+                                        {% else %}
+                                        <span class="badge bg-success">{{ cantidad }}</span>
+                                        {% endif %}
+                                    </td>
+                                    {% endfor %}
+                                    <td class="fw-bold">{{ fila.total }}</td>
+                                </tr>
+                                {% endfor %}
+                            </tbody>
+                            <tfoot class="table-light fw-bold">
+                                <tr>
+                                    <td colspan="2">Totales</td>
+                                    {% for total in grupo.totales_columnas %}
+                                    <td>{{ total }}</td>
+                                    {% endfor %}
+                                    <td>{{ grupo.total }}</td>
+                                </tr>
+                            </tfoot>
+                        </table>
+                    </div>
+                    {% endfor %}
+                </section>
+                {% else %}
+                <div class="text-center text-muted py-4">
+                    No hay productos con 1 par o sin existencia en esta bodega.
                 </div>
+                {% endfor %}
+                <small class="text-muted">
+                    0: agotado · 1: queda un par · 2–3: existencia baja ·
+                    4 o más: suficiente · —: combinación no aplicable.
+                </small>
             </div>
         </div>
     </main>

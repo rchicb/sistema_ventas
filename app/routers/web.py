@@ -17,6 +17,7 @@ from app.services.inventory import inventory_size_buckets
 from app.services.inventory_report import (
     construir_matriz_inventario,
     crear_pdf_reporte_inventario,
+    crear_pdf_reporte_alertas_inventario,
 )
 from app.repositories.contracts import (
     CatalogRepositoryPort,
@@ -358,17 +359,7 @@ def dashboard(
     return HTMLResponse(content=html_content)
 
 
-@router.get("/inventario/alertas")
-def mostrar_alertas_inventario(
-    request: Request,
-    sucursal_id: int = None,
-    empresa_filtro: str = "",
-    codigo_filtro: str = "",
-    numero_filtro: str = "",
-    color_filtro: str = "",
-    base_repo: CatalogRepositoryPort = Depends(get_catalog_repo),
-    usuario=Depends(usuario_actual),
-):
+def _cargar_bodegas_alertas(base_repo, sucursal_id):
     sucursales = base_repo.execute_query(
         """
         SELECT id, code, description FROM branches
@@ -390,13 +381,21 @@ def mostrar_alertas_inventario(
         sucursal_id = sucursal_predeterminada
     elif not any(sucursal[0] == sucursal_id for sucursal in sucursales):
         raise HTTPException(status_code=400, detail="La bodega seleccionada no está activa.")
-    sucursal_nombre = next(
+    nombre_sucursal = next(
         sucursal[2] for sucursal in sucursales if sucursal[0] == sucursal_id
     )
+    return sucursales, sucursal_id, nombre_sucursal
 
+
+def _formatear_numero_alerta(valor):
+    texto = format(Decimal(str(valor)).normalize(), "f")
+    return texto.rstrip("0").rstrip(".") if "." in texto else texto
+
+
+def _cargar_existencias_alertas(base_repo, sucursal_id):
     productos = base_repo.execute_query(
         """
-        SELECT bp.id, c.name, p.code, p.description, bp.size_label,
+        SELECT bp.id, p.id, c.name, p.code, p.description, bp.size_label,
                s.start_number, s.end_number, colors.id, colors.name
         FROM base_price bp
         JOIN products p ON p.id = bp.product_id
@@ -414,54 +413,6 @@ def mostrar_alertas_inventario(
         """,
         fetch=True,
     ) or []
-    empresas = sorted({producto[1] for producto in productos})
-    empresa_filtro = empresa_filtro.strip()
-    codigo_filtro = codigo_filtro.strip()
-    numero_filtro = numero_filtro.strip()
-    color_filtro = color_filtro.strip()
-    if empresa_filtro and empresa_filtro not in empresas:
-        raise HTTPException(status_code=400, detail="La empresa seleccionada no está activa.")
-
-    numero_busqueda = None
-    rango_numero_busqueda = None
-    categoria_numero_busqueda = None
-    if numero_filtro:
-        partes_numero = numero_filtro.split("|")
-        try:
-            if len(partes_numero) == 3:
-                categoria_numero_busqueda = (
-                    partes_numero[0],
-                    Decimal(partes_numero[1]),
-                    Decimal(partes_numero[2]),
-                )
-                if (
-                    not categoria_numero_busqueda[0]
-                    or not all(
-                        numero.is_finite()
-                        for numero in categoria_numero_busqueda[1:]
-                    )
-                    or categoria_numero_busqueda[1] > categoria_numero_busqueda[2]
-                ):
-                    raise InvalidOperation
-            elif len(partes_numero) == 2:
-                rango_numero_busqueda = (
-                    Decimal(partes_numero[0]),
-                    Decimal(partes_numero[1]),
-                )
-                if (
-                    not all(numero.is_finite() for numero in rango_numero_busqueda)
-                    or rango_numero_busqueda[0] > rango_numero_busqueda[1]
-                ):
-                    raise InvalidOperation
-            elif len(partes_numero) == 1:
-                numero_busqueda = Decimal(partes_numero[0])
-                if not numero_busqueda.is_finite():
-                    raise InvalidOperation
-            else:
-                raise InvalidOperation
-        except InvalidOperation:
-            raise HTTPException(status_code=400, detail="El número seleccionado no es válido.")
-
     existencias_guardadas = []
     if productos:
         existencias_guardadas = base_repo.execute_query(
@@ -480,37 +431,85 @@ def mostrar_alertas_inventario(
         if size_start is not None and size_end is not None
     }
 
-    detalles_disponibles = []
+    detalles = []
     for producto in productos:
         (
-            base_price_id, marca, codigo_producto, descripcion, categoria,
+            base_price_id, producto_id, marca, codigo, descripcion, categoria,
             rango_inicio, rango_fin, color_id, color_nombre,
         ) = producto
         for size_start, size_end in inventory_size_buckets(rango_inicio, rango_fin):
-            cantidad = existencias_por_talla.get(
-                (base_price_id, color_id, size_start, size_end), 0
+            detalles.append(
+                {
+                    "producto_id": producto_id,
+                    "color_id": color_id,
+                    "marca": marca,
+                    "codigo": codigo,
+                    "descripcion": descripcion,
+                    "categoria": categoria,
+                    "categoria_inicio": rango_inicio,
+                    "categoria_fin": rango_fin,
+                    "size_start": size_start,
+                    "size_end": size_end,
+                    "color": color_nombre or "Sin color",
+                    "cantidad": existencias_por_talla.get(
+                        (base_price_id, color_id, size_start, size_end), 0
+                    ),
+                }
             )
-            if cantidad <= 1:
-                detalles_disponibles.append(
-                    {
-                        "marca": marca,
-                        "codigo": codigo_producto,
-                        "descripcion": descripcion,
-                        "categoria": categoria,
-                        "categoria_inicio": rango_inicio,
-                        "categoria_fin": rango_fin,
-                        "size_start": size_start,
-                        "size_end": size_end,
-                        "color": color_nombre,
-                        "cantidad": cantidad,
-                    }
-                )
+    return detalles
 
-    detalles = [
-        item
-        for item in detalles_disponibles
-        if (not empresa_filtro or item["marca"] == empresa_filtro)
-        and (not codigo_filtro or item["codigo"] == codigo_filtro)
+
+def _parsear_numero_filtro_alertas(numero_filtro):
+    numero_busqueda = rango_numero_busqueda = categoria_numero_busqueda = None
+    if not numero_filtro:
+        return numero_busqueda, rango_numero_busqueda, categoria_numero_busqueda
+
+    partes_numero = numero_filtro.split("|")
+    try:
+        if len(partes_numero) == 3:
+            categoria_numero_busqueda = (
+                partes_numero[0],
+                Decimal(partes_numero[1]),
+                Decimal(partes_numero[2]),
+            )
+            if (
+                not categoria_numero_busqueda[0]
+                or not all(
+                    numero.is_finite()
+                    for numero in categoria_numero_busqueda[1:]
+                )
+                or categoria_numero_busqueda[1] > categoria_numero_busqueda[2]
+            ):
+                raise InvalidOperation
+        elif len(partes_numero) == 2:
+            rango_numero_busqueda = (
+                Decimal(partes_numero[0]),
+                Decimal(partes_numero[1]),
+            )
+            if (
+                not all(numero.is_finite() for numero in rango_numero_busqueda)
+                or rango_numero_busqueda[0] > rango_numero_busqueda[1]
+            ):
+                raise InvalidOperation
+        elif len(partes_numero) == 1:
+            numero_busqueda = Decimal(partes_numero[0])
+            if not numero_busqueda.is_finite():
+                raise InvalidOperation
+        else:
+            raise InvalidOperation
+    except InvalidOperation:
+        raise HTTPException(status_code=400, detail="El número seleccionado no es válido.")
+    return numero_busqueda, rango_numero_busqueda, categoria_numero_busqueda
+
+
+def _construir_matriz_existencias_alertas(detalles, alertas, filtros_numero):
+    numero_busqueda, rango_numero_busqueda, categoria_numero_busqueda = filtros_numero
+    claves_productos = {
+        (item["producto_id"], item["color_id"]) for item in alertas
+    }
+    filas_matriz_fuente = [
+        item for item in detalles
+        if (item["producto_id"], item["color_id"]) in claves_productos
         and (
             categoria_numero_busqueda is None
             or (
@@ -530,39 +529,381 @@ def mostrar_alertas_inventario(
             numero_busqueda is None
             or item["size_start"] <= numero_busqueda <= item["size_end"]
         )
-        and (
-            not color_filtro
-            or (item["color"] or "Sin color").casefold() == color_filtro.casefold()
-        )
     ]
+
+    claves_columnas = {
+        (
+            item["categoria"],
+            item["categoria_inicio"],
+            item["categoria_fin"],
+            item["size_start"],
+            item["size_end"],
+        )
+        for item in filas_matriz_fuente
+    }
+    claves_columnas_ordenadas = sorted(
+        claves_columnas,
+        key=lambda clave: (
+            str(clave[0]).casefold(),
+            clave[1],
+            clave[2],
+            clave[3],
+            clave[4],
+        ),
+    )
+    columnas = [
+        {
+            "categoria": categoria,
+            "categoria_inicio": _formatear_numero_alerta(inicio_categoria),
+            "categoria_fin": _formatear_numero_alerta(fin_categoria),
+            "size_start": inicio,
+            "size_end": fin,
+            "talla": (
+                _formatear_numero_alerta(inicio)
+                if inicio == fin
+                else (
+                    f"{_formatear_numero_alerta(inicio)}-"
+                    f"{_formatear_numero_alerta(fin)}"
+                )
+            ),
+        }
+        for categoria, inicio_categoria, fin_categoria, inicio, fin
+        in claves_columnas_ordenadas
+    ]
+
+    filas_por_producto = {}
+    for item in filas_matriz_fuente:
+        clave_producto = (item["producto_id"], item["color_id"])
+        fila = filas_por_producto.setdefault(
+            clave_producto,
+            {
+                "producto_id": item["producto_id"],
+                "empresa": item["marca"],
+                "codigo": item["codigo"],
+                "descripcion": item["descripcion"],
+                "color": item["color"],
+                "existencias": {},
+            },
+        )
+        clave_columna = (
+            item["categoria"],
+            item["categoria_inicio"],
+            item["categoria_fin"],
+            item["size_start"],
+            item["size_end"],
+        )
+        fila["existencias"][clave_columna] = item["cantidad"]
+
+    filas = []
+    for fila in sorted(
+        filas_por_producto.values(),
+        key=lambda item: (
+            item["empresa"].casefold(),
+            str(item["codigo"]).casefold(),
+            item["color"].casefold(),
+        ),
+    ):
+        cantidades = [
+            fila["existencias"].get(clave_columna)
+            for clave_columna in claves_columnas_ordenadas
+        ]
+        filas.append(
+            {
+                **fila,
+                "cantidades": cantidades,
+                "total": sum(cantidad for cantidad in cantidades if cantidad is not None),
+            }
+        )
+    totales_columnas = [
+        sum(fila["cantidades"][indice] or 0 for fila in filas)
+        for indice in range(len(columnas))
+    ]
+    return columnas, filas, totales_columnas
+
+
+def _separar_matriz_alertas_por_empresa(columnas, filas):
+    empresas = sorted({fila["empresa"] for fila in filas}, key=str.casefold)
+    secciones = []
+    for empresa in empresas:
+        filas_empresa = [
+            fila for fila in filas if fila["empresa"] == empresa
+        ]
+        rangos_por_producto = {}
+        for fila in filas_empresa:
+            rangos = {
+                (
+                    columnas[indice]["categoria"],
+                    columnas[indice]["categoria_inicio"],
+                    columnas[indice]["categoria_fin"],
+                )
+                for indice, cantidad in enumerate(fila["cantidades"])
+                if cantidad is not None
+            }
+            rangos_por_producto.setdefault(fila["producto_id"], set()).update(rangos)
+        rangos_por_producto = {
+            producto_id: tuple(
+                sorted(
+                    rangos,
+                    key=lambda rango: (
+                        str(rango[0]).casefold(),
+                        Decimal(rango[1]),
+                        Decimal(rango[2]),
+                    ),
+                )
+            )
+            for producto_id, rangos in rangos_por_producto.items()
+        }
+
+        grupos_rangos = []
+        firmas_rangos = sorted(
+            set(rangos_por_producto.values()),
+            key=lambda firma: tuple(
+                (str(rango[0]).casefold(), Decimal(rango[1]), Decimal(rango[2]))
+                for rango in firma
+            ),
+        )
+        for firma in firmas_rangos:
+            codigos_en_grupo = {
+                producto_id
+                for producto_id, rangos in rangos_por_producto.items()
+                if rangos == firma
+            }
+            indices_columnas = [
+                indice
+                for indice, columna in enumerate(columnas)
+                if (
+                    columna["categoria"],
+                    columna["categoria_inicio"],
+                    columna["categoria_fin"],
+                ) in firma
+            ]
+            columnas_grupo = [columnas[indice] for indice in indices_columnas]
+            filas_grupo = []
+            for fila in filas_empresa:
+                if fila["producto_id"] not in codigos_en_grupo:
+                    continue
+                cantidades = [
+                    fila["cantidades"][indice] for indice in indices_columnas
+                ]
+                filas_grupo.append(
+                    {
+                        **fila,
+                        "cantidades": cantidades,
+                        "total": sum(
+                            cantidad for cantidad in cantidades
+                            if cantidad is not None
+                        ),
+                    }
+                )
+            totales_columnas = [
+                sum(fila["cantidades"][indice] or 0 for fila in filas_grupo)
+                for indice in range(len(columnas_grupo))
+            ]
+            titulo_rangos = ", ".join(
+                f"{categoria} [{inicio}-{fin}]"
+                for categoria, inicio, fin in firma
+            )
+            grupos_rangos.append(
+                {
+                    "rango_titulo": titulo_rangos,
+                    "columnas": columnas_grupo,
+                    "filas": filas_grupo,
+                    "totales_columnas": totales_columnas,
+                    "total": sum(fila["total"] for fila in filas_grupo),
+                }
+            )
+        secciones.append(
+            {
+                "empresa": empresa,
+                "grupos_rangos": grupos_rangos,
+                "total": sum(grupo["total"] for grupo in grupos_rangos),
+            }
+        )
+    return secciones
+
+
+def _preparar_contexto_alertas(
+    base_repo,
+    sucursal_id,
+    empresa_filtro,
+    codigo_filtro,
+    numero_filtro,
+    color_filtro,
+):
+    sucursales, sucursal_id, sucursal_nombre = _cargar_bodegas_alertas(
+        base_repo, sucursal_id
+    )
+    detalles_existencias = _cargar_existencias_alertas(base_repo, sucursal_id)
+    empresas = sorted({item["marca"] for item in detalles_existencias})
+    empresa_filtro = empresa_filtro.strip()
+    codigo_filtro = codigo_filtro.strip()
+    numero_filtro = numero_filtro.strip()
+    color_filtro = color_filtro.strip()
+    if empresa_filtro and empresa_filtro not in empresas:
+        raise HTTPException(status_code=400, detail="La empresa seleccionada no está activa.")
+
+    filtros_numero = _parsear_numero_filtro_alertas(numero_filtro)
+    numero_busqueda, rango_numero_busqueda, categoria_numero_busqueda = filtros_numero
+
+    def coincide_numero(item):
+        return (
+            (
+                categoria_numero_busqueda is None
+                or (
+                    item["categoria"] == categoria_numero_busqueda[0]
+                    and item["categoria_inicio"] == categoria_numero_busqueda[1]
+                    and item["categoria_fin"] == categoria_numero_busqueda[2]
+                )
+            )
+            and (
+                rango_numero_busqueda is None
+                or (
+                    item["size_start"] == rango_numero_busqueda[0]
+                    and item["size_end"] == rango_numero_busqueda[1]
+                )
+            )
+            and (
+                numero_busqueda is None
+                or item["size_start"] <= numero_busqueda <= item["size_end"]
+            )
+        )
+
+    def coincide_producto(item):
+        return (
+            (not empresa_filtro or item["marca"] == empresa_filtro)
+            and (not codigo_filtro or item["codigo"] == codigo_filtro)
+            and (
+                not color_filtro
+                or item["color"].casefold() == color_filtro.casefold()
+            )
+        )
+
+    alertas_disponibles = [
+        item for item in detalles_existencias if item["cantidad"] <= 1
+    ]
+    alertas = [
+        item for item in alertas_disponibles
+        if coincide_producto(item) and coincide_numero(item)
+    ]
+    columnas, filas, totales_columnas = _construir_matriz_existencias_alertas(
+        detalles_existencias, alertas, filtros_numero
+    )
+    secciones = _separar_matriz_alertas_por_empresa(columnas, filas)
     opciones_filtros = [
         {
             "empresa": item["marca"],
             "codigo": item["codigo"],
             "categoria": item["categoria"],
-            "categoria_inicio": str(item["categoria_inicio"]),
-            "categoria_fin": str(item["categoria_fin"]),
-            "color": item["color"] or "Sin color",
+            "categoria_inicio": _formatear_numero_alerta(item["categoria_inicio"]),
+            "categoria_fin": _formatear_numero_alerta(item["categoria_fin"]),
+            "color": item["color"],
         }
-        for item in detalles_disponibles
+        for item in alertas_disponibles
     ]
+    filtros_pdf = []
+    if empresa_filtro:
+        filtros_pdf.append(f"Empresa: {empresa_filtro}")
+    if codigo_filtro:
+        filtros_pdf.append(f"Código: {codigo_filtro}")
+    if categoria_numero_busqueda is not None:
+        filtros_pdf.append(
+            "Rango: "
+            f"{categoria_numero_busqueda[0]} "
+            f"[{_formatear_numero_alerta(categoria_numero_busqueda[1])}-"
+            f"{_formatear_numero_alerta(categoria_numero_busqueda[2])}]"
+        )
+    if color_filtro:
+        filtros_pdf.append(f"Color: {color_filtro}")
 
+    return {
+        "sucursales": sucursales,
+        "sucursal_id": sucursal_id,
+        "sucursal_seleccionada": sucursal_id,
+        "sucursal_nombre": sucursal_nombre,
+        "empresas": empresas,
+        "empresa_filtro": empresa_filtro,
+        "codigo_filtro": codigo_filtro,
+        "numero_filtro": numero_filtro,
+        "color_filtro": color_filtro,
+        "alertas": alertas,
+        "opciones_filtros": opciones_filtros,
+        "secciones": secciones,
+        "filas": filas,
+        "totales_columnas": totales_columnas,
+        "total_general": sum(fila["total"] for fila in filas),
+        "filtros_pdf": filtros_pdf,
+    }
+
+
+@router.get("/inventario/alertas")
+def mostrar_alertas_inventario(
+    request: Request,
+    sucursal_id: int = None,
+    empresa_filtro: str = "",
+    codigo_filtro: str = "",
+    numero_filtro: str = "",
+    color_filtro: str = "",
+    base_repo: CatalogRepositoryPort = Depends(get_catalog_repo),
+    usuario=Depends(usuario_actual),
+):
+    contexto = _preparar_contexto_alertas(
+        base_repo,
+        sucursal_id,
+        empresa_filtro,
+        codigo_filtro,
+        numero_filtro,
+        color_filtro,
+    )
+    pdf_url = "/inventario/alertas/pdf?" + urlencode(
+        {
+            "sucursal_id": contexto["sucursal_id"],
+            "empresa_filtro": contexto["empresa_filtro"],
+            "codigo_filtro": contexto["codigo_filtro"],
+            "numero_filtro": contexto["numero_filtro"],
+            "color_filtro": contexto["color_filtro"],
+        }
+    )
     return HTMLResponse(
         content=templates.env.get_template("alertas_inventario.html").render(
             request=request,
-            sucursales=sucursales,
-            sucursal_seleccionada=sucursal_id,
-            sucursal_nombre=sucursal_nombre,
-            detalles=detalles,
-            empresas=empresas,
-            empresa_filtro=empresa_filtro,
-            codigo_filtro=codigo_filtro,
-            numero_filtro=numero_filtro,
-            color_filtro=color_filtro,
-            opciones_filtros=opciones_filtros,
+            **contexto,
+            alertas_count=len(contexto["alertas"]),
+            pdf_url=pdf_url,
             usuario=usuario,
             es_admin=usuario["role"] == "admin",
         )
+    )
+
+
+@router.get("/inventario/alertas/pdf")
+def descargar_alertas_inventario_pdf(
+    sucursal_id: int = None,
+    empresa_filtro: str = "",
+    codigo_filtro: str = "",
+    numero_filtro: str = "",
+    color_filtro: str = "",
+    base_repo: CatalogRepositoryPort = Depends(get_catalog_repo),
+    usuario=Depends(usuario_actual),
+):
+    contexto = _preparar_contexto_alertas(
+        base_repo,
+        sucursal_id,
+        empresa_filtro,
+        codigo_filtro,
+        numero_filtro,
+        color_filtro,
+    )
+    pdf = crear_pdf_reporte_alertas_inventario(
+        contexto["secciones"],
+        contexto["sucursal_nombre"],
+        contexto["filtros_pdf"],
+    )
+    return Response(
+        content=pdf,
+        media_type="application/pdf",
+        headers={
+            "Content-Disposition": 'attachment; filename="alertas-inventario.pdf"'
+        },
     )
 
 
