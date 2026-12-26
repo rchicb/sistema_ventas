@@ -1,6 +1,6 @@
 import math
 from datetime import date, timedelta
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from urllib.parse import urlencode
 
 from fastapi import APIRouter, Request, Form, Depends, HTTPException
@@ -155,7 +155,8 @@ def dashboard(
     existencias_bajas = base_repo.execute_query(
         """
         SELECT c.name, p.code, branch.description,
-        colors.name, SUM(inventory.quantity) AS total_quantity
+               inventory.size_start, inventory.size_end,
+               colors.name, inventory.quantity
         FROM inventory_stock inventory
         JOIN base_price bp ON bp.id = inventory.base_price_id
         JOIN products p ON p.id = bp.product_id
@@ -169,8 +170,12 @@ def dashboard(
           AND bp.state_id = 1 AND p.state_id = 1
           AND c.state_id = 1 AND s.state_id = 1
           AND branch.branch_type = 'bodega' AND branch.state_id = 1
-        GROUP BY c.name, p.code, branch.description, colors.name
-        ORDER BY c.name, p.code, branch.description, colors.name
+          AND NOT (
+              LOWER(BTRIM(c.name)) = 'rebajado'
+              AND LOWER(BTRIM(p.code)) = 'rebajado'
+          )
+        ORDER BY c.name, p.code, branch.description,
+                 inventory.size_start, inventory.size_end, colors.name
         """,
         fetch=True,
     ) or []
@@ -351,6 +356,214 @@ def dashboard(
         es_admin=es_admin,
     )
     return HTMLResponse(content=html_content)
+
+
+@router.get("/inventario/alertas")
+def mostrar_alertas_inventario(
+    request: Request,
+    sucursal_id: int = None,
+    empresa_filtro: str = "",
+    codigo_filtro: str = "",
+    numero_filtro: str = "",
+    color_filtro: str = "",
+    base_repo: CatalogRepositoryPort = Depends(get_catalog_repo),
+    usuario=Depends(usuario_actual),
+):
+    sucursales = base_repo.execute_query(
+        """
+        SELECT id, code, description FROM branches
+        WHERE branch_type = 'bodega' AND state_id = 1
+        ORDER BY code
+        """,
+        fetch=True,
+    ) or []
+    if not sucursales:
+        raise HTTPException(
+            status_code=409, detail="No hay bodegas activas para consultar inventario."
+        )
+
+    sucursal_predeterminada = next(
+        (sucursal[0] for sucursal in sucursales if sucursal[1] == "MERCADO"),
+        sucursales[0][0],
+    )
+    if sucursal_id is None:
+        sucursal_id = sucursal_predeterminada
+    elif not any(sucursal[0] == sucursal_id for sucursal in sucursales):
+        raise HTTPException(status_code=400, detail="La bodega seleccionada no está activa.")
+    sucursal_nombre = next(
+        sucursal[2] for sucursal in sucursales if sucursal[0] == sucursal_id
+    )
+
+    productos = base_repo.execute_query(
+        """
+        SELECT bp.id, c.name, p.code, p.description, bp.size_label,
+               s.start_number, s.end_number, colors.id, colors.name
+        FROM base_price bp
+        JOIN products p ON p.id = bp.product_id
+        JOIN companies c ON c.id = p.company_id
+        JOIN sizes s ON s.label = bp.size_label
+        LEFT JOIN product_colors pc ON pc.product_id = p.id
+        LEFT JOIN colors ON colors.id = pc.color_id
+        WHERE bp.state_id = 1 AND p.state_id = 1
+          AND c.state_id = 1 AND s.state_id = 1
+          AND NOT (
+              LOWER(BTRIM(c.name)) = 'rebajado'
+              AND LOWER(BTRIM(p.code)) = 'rebajado'
+          )
+        ORDER BY c.name, p.code, bp.size_label, colors.name
+        """,
+        fetch=True,
+    ) or []
+    empresas = sorted({producto[1] for producto in productos})
+    empresa_filtro = empresa_filtro.strip()
+    codigo_filtro = codigo_filtro.strip()
+    numero_filtro = numero_filtro.strip()
+    color_filtro = color_filtro.strip()
+    if empresa_filtro and empresa_filtro not in empresas:
+        raise HTTPException(status_code=400, detail="La empresa seleccionada no está activa.")
+
+    numero_busqueda = None
+    rango_numero_busqueda = None
+    categoria_numero_busqueda = None
+    if numero_filtro:
+        partes_numero = numero_filtro.split("|")
+        try:
+            if len(partes_numero) == 3:
+                categoria_numero_busqueda = (
+                    partes_numero[0],
+                    Decimal(partes_numero[1]),
+                    Decimal(partes_numero[2]),
+                )
+                if (
+                    not categoria_numero_busqueda[0]
+                    or not all(
+                        numero.is_finite()
+                        for numero in categoria_numero_busqueda[1:]
+                    )
+                    or categoria_numero_busqueda[1] > categoria_numero_busqueda[2]
+                ):
+                    raise InvalidOperation
+            elif len(partes_numero) == 2:
+                rango_numero_busqueda = (
+                    Decimal(partes_numero[0]),
+                    Decimal(partes_numero[1]),
+                )
+                if (
+                    not all(numero.is_finite() for numero in rango_numero_busqueda)
+                    or rango_numero_busqueda[0] > rango_numero_busqueda[1]
+                ):
+                    raise InvalidOperation
+            elif len(partes_numero) == 1:
+                numero_busqueda = Decimal(partes_numero[0])
+                if not numero_busqueda.is_finite():
+                    raise InvalidOperation
+            else:
+                raise InvalidOperation
+        except InvalidOperation:
+            raise HTTPException(status_code=400, detail="El número seleccionado no es válido.")
+
+    existencias_guardadas = []
+    if productos:
+        existencias_guardadas = base_repo.execute_query(
+            """
+            SELECT base_price_id, color_id, size_start, size_end, quantity
+            FROM inventory_stock
+            WHERE branch_id = %s AND base_price_id = ANY(%s)
+            """,
+            (sucursal_id, [producto[0] for producto in productos]),
+            fetch=True,
+        ) or []
+    existencias_por_talla = {
+        (base_price_id, color_id, size_start, size_end): cantidad
+        for base_price_id, color_id, size_start, size_end, cantidad
+        in existencias_guardadas
+        if size_start is not None and size_end is not None
+    }
+
+    detalles_disponibles = []
+    for producto in productos:
+        (
+            base_price_id, marca, codigo_producto, descripcion, categoria,
+            rango_inicio, rango_fin, color_id, color_nombre,
+        ) = producto
+        for size_start, size_end in inventory_size_buckets(rango_inicio, rango_fin):
+            cantidad = existencias_por_talla.get(
+                (base_price_id, color_id, size_start, size_end), 0
+            )
+            if cantidad <= 1:
+                detalles_disponibles.append(
+                    {
+                        "marca": marca,
+                        "codigo": codigo_producto,
+                        "descripcion": descripcion,
+                        "categoria": categoria,
+                        "categoria_inicio": rango_inicio,
+                        "categoria_fin": rango_fin,
+                        "size_start": size_start,
+                        "size_end": size_end,
+                        "color": color_nombre,
+                        "cantidad": cantidad,
+                    }
+                )
+
+    detalles = [
+        item
+        for item in detalles_disponibles
+        if (not empresa_filtro or item["marca"] == empresa_filtro)
+        and (not codigo_filtro or item["codigo"] == codigo_filtro)
+        and (
+            categoria_numero_busqueda is None
+            or (
+                item["categoria"] == categoria_numero_busqueda[0]
+                and item["categoria_inicio"] == categoria_numero_busqueda[1]
+                and item["categoria_fin"] == categoria_numero_busqueda[2]
+            )
+        )
+        and (
+            rango_numero_busqueda is None
+            or (
+                item["size_start"] == rango_numero_busqueda[0]
+                and item["size_end"] == rango_numero_busqueda[1]
+            )
+        )
+        and (
+            numero_busqueda is None
+            or item["size_start"] <= numero_busqueda <= item["size_end"]
+        )
+        and (
+            not color_filtro
+            or (item["color"] or "Sin color").casefold() == color_filtro.casefold()
+        )
+    ]
+    opciones_filtros = [
+        {
+            "empresa": item["marca"],
+            "codigo": item["codigo"],
+            "categoria": item["categoria"],
+            "categoria_inicio": str(item["categoria_inicio"]),
+            "categoria_fin": str(item["categoria_fin"]),
+            "color": item["color"] or "Sin color",
+        }
+        for item in detalles_disponibles
+    ]
+
+    return HTMLResponse(
+        content=templates.env.get_template("alertas_inventario.html").render(
+            request=request,
+            sucursales=sucursales,
+            sucursal_seleccionada=sucursal_id,
+            sucursal_nombre=sucursal_nombre,
+            detalles=detalles,
+            empresas=empresas,
+            empresa_filtro=empresa_filtro,
+            codigo_filtro=codigo_filtro,
+            numero_filtro=numero_filtro,
+            color_filtro=color_filtro,
+            opciones_filtros=opciones_filtros,
+            usuario=usuario,
+            es_admin=usuario["role"] == "admin",
+        )
+    )
 
 
 @router.get("/ventas/historial/tabla")

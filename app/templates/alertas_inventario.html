@@ -1,0 +1,209 @@
+{% set active_page = "inventario" %}
+{% extends "base.html" %}
+
+{% block title %}Existencias bajas o agotadas{% endblock %}
+{% block content %}
+    <main class="container mb-5">
+        <div class="card shadow-sm mb-4">
+            <div class="card-header bg-white">
+                <h5 class="mb-1">Productos con existencia baja o agotada</h5>
+                <small class="text-muted">
+                    Se muestran los números con 1 par o sin existencia en la bodega seleccionada.
+                </small>
+            </div>
+            <div class="card-body">
+                <form method="GET" action="/inventario/alertas" class="row g-2 align-items-end">
+                    <div class="col-12 col-md-4">
+                        <label for="bodega-alertas" class="form-label">Bodega</label>
+                        <select id="bodega-alertas" name="sucursal_id" class="form-select">
+                            {% for sucursal in sucursales %}
+                            <option value="{{ sucursal[0] }}"
+                                    {% if sucursal_seleccionada == sucursal[0] %}selected{% endif %}>
+                                {{ sucursal[2] }}
+                            </option>
+                            {% endfor %}
+                        </select>
+                    </div>
+                    <div class="col-12 col-md-4">
+                        <label for="empresa-alertas" class="form-label">Empresa</label>
+                        <select id="empresa-alertas" name="empresa_filtro" class="form-select">
+                            <option value="">Todas las empresas</option>
+                            {% for empresa in empresas %}
+                            <option value="{{ empresa }}"
+                                    {% if empresa_filtro == empresa %}selected{% endif %}>
+                                {{ empresa }}
+                            </option>
+                            {% endfor %}
+                        </select>
+                    </div>
+                    <div class="col-12 col-md-4">
+                        <label for="codigo-alertas" class="form-label">Código</label>
+                        <select id="codigo-alertas" name="codigo_filtro" class="form-select"
+                                data-selected="{{ codigo_filtro }}">
+                            <option value="">Todos los códigos</option>
+                        </select>
+                    </div>
+                    <div class="col-12 col-md-4">
+                        <label for="numero-alertas" class="form-label">Número</label>
+                        <select id="numero-alertas" name="numero_filtro" class="form-select"
+                                data-selected="{{ numero_filtro }}">
+                            <option value="">Todos los números</option>
+                        </select>
+                    </div>
+                    <div class="col-12 col-md-4">
+                        <label for="color-alertas" class="form-label">Color</label>
+                        <select id="color-alertas" name="color_filtro" class="form-select"
+                                data-selected="{{ color_filtro }}">
+                            <option value="">Todos los colores</option>
+                        </select>
+                    </div>
+                    <div class="col-12 d-flex flex-wrap gap-2">
+                        <button type="submit" class="btn btn-primary">Consultar</button>
+                        <a href="/inventario/alertas?sucursal_id={{ sucursal_seleccionada }}"
+                           class="btn btn-outline-secondary">Limpiar filtros</a>
+                        <a href="/" class="btn btn-outline-secondary">Volver al dashboard</a>
+                    </div>
+                </form>
+            </div>
+        </div>
+
+        <div class="card shadow-sm">
+            <div class="card-header bg-white">
+                Bodega {{ sucursal_nombre }}
+                <small class="d-block text-muted">
+                    {{ detalles|length }} combinación(es) de producto, color y número.
+                </small>
+            </div>
+            <div class="card-body">
+                <div class="table-responsive">
+                    <table class="table table-striped align-middle">
+                        <thead>
+                            <tr>
+                                <th>Empresa</th>
+                                <th>Código</th>
+                                <th>Categoría</th>
+                                <th>Número(s)</th>
+                                <th>Color</th>
+                                <th>Existencia</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            {% for item in detalles %}
+                            <tr>
+                                <td>{{ item.marca }}</td>
+                                <td>
+                                    {{ item.codigo }}
+                                    {% if item.descripcion %}
+                                    <small class="d-block text-muted">{{ item.descripcion }}</small>
+                                    {% endif %}
+                                </td>
+                                <td>{{ item.categoria }}</td>
+                                <td>
+                                    {% if item.size_start == item.size_end %}
+                                    {{ item.size_start }}
+                                    {% else %}
+                                    {{ item.size_start }}–{{ item.size_end }}
+                                    {% endif %}
+                                </td>
+                                <td>{{ item.color or "Sin color" }}</td>
+                                <td>
+                                    {% if item.cantidad == 0 %}
+                                    <span class="badge bg-danger">0 · Agotado</span>
+                                    {% else %}
+                                    <span class="badge bg-warning text-dark">{{ item.cantidad }} · Queda 1</span>
+                                    {% endif %}
+                                </td>
+                            </tr>
+                            {% else %}
+                            <tr>
+                                <td colspan="6" class="text-center text-muted py-4">
+                                    No hay productos con 1 par o sin existencia en esta bodega.
+                                </td>
+                            </tr>
+                            {% endfor %}
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+        </div>
+    </main>
+{% endblock %}
+{% block scripts %}
+    <script id="alertas-opciones-filtros" type="application/json">{{ opciones_filtros | tojson }}</script>
+    <script>
+        const opcionesAlertas = JSON.parse(
+            document.getElementById("alertas-opciones-filtros").textContent
+        );
+        const empresaAlertas = document.getElementById("empresa-alertas");
+        const codigoAlertas = document.getElementById("codigo-alertas");
+        const numeroAlertas = document.getElementById("numero-alertas");
+        const colorAlertas = document.getElementById("color-alertas");
+
+        function actualizarOpciones(select, etiqueta, valores, seleccionado) {
+            select.replaceChildren(
+                new Option(etiqueta, ""),
+                ...valores.map(opcion => typeof opcion === "string"
+                    ? new Option(opcion, opcion)
+                    : new Option(opcion.etiqueta, opcion.valor))
+            );
+            const valoresDisponibles = valores.map(opcion =>
+                typeof opcion === "string" ? opcion : opcion.valor
+            );
+            select.value = valoresDisponibles.includes(seleccionado)
+                ? seleccionado
+                : "";
+        }
+
+        function actualizarFiltrosDependientes(conservarSeleccion = true) {
+            const empresa = empresaAlertas.value;
+            const opciones = opcionesAlertas.filter(item =>
+                !empresa || item.empresa === empresa
+            );
+            const codigos = [...new Set(opciones.map(item => item.codigo))]
+                .sort((a, b) => a.localeCompare(b));
+            const rangosDisponibles = new Map();
+            opciones.forEach(item => {
+                const valor = (
+                    `${item.categoria}|${item.categoria_inicio}|${item.categoria_fin}`
+                );
+                const etiqueta = (
+                    `${item.categoria} [${item.categoria_inicio}-${item.categoria_fin}]`
+                );
+                rangosDisponibles.set(valor, { valor, etiqueta });
+            });
+            const numeros = [...rangosDisponibles.values()].sort((a, b) => {
+                const [categoriaA, inicioA, finA] = a.valor.split("|");
+                const [categoriaB, inicioB, finB] = b.valor.split("|");
+                return categoriaA.localeCompare(categoriaB)
+                    || Number(inicioA) - Number(inicioB)
+                    || Number(finA) - Number(finB);
+            });
+            const colores = [...new Set(opciones.map(item => item.color))]
+                .sort((a, b) => a.localeCompare(b));
+
+            actualizarOpciones(
+                codigoAlertas,
+                "Todos los códigos",
+                codigos,
+                conservarSeleccion ? codigoAlertas.dataset.selected : ""
+            );
+            actualizarOpciones(
+                numeroAlertas,
+                "Todos los números",
+                numeros,
+                conservarSeleccion ? numeroAlertas.dataset.selected : ""
+            );
+            actualizarOpciones(
+                colorAlertas,
+                "Todos los colores",
+                colores,
+                conservarSeleccion ? colorAlertas.dataset.selected : ""
+            );
+        }
+
+        empresaAlertas.addEventListener("change", () => {
+            actualizarFiltrosDependientes(false);
+        });
+        actualizarFiltrosDependientes();
+    </script>
+{% endblock %}
