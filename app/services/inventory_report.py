@@ -4,7 +4,7 @@ from xml.sax.saxutils import escape
 
 from reportlab.lib import colors
 from reportlab.lib.enums import TA_CENTER
-from reportlab.lib.pagesizes import A4, landscape
+from reportlab.lib.pagesizes import A3, A4, landscape
 from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
 from reportlab.lib.units import mm
 from reportlab.pdfbase.pdfmetrics import stringWidth
@@ -359,6 +359,204 @@ def crear_pdf_reporte_inventario(
             estilo_seccion,
         )
     )
+
+    documento.build(contenido)
+    return buffer.getvalue()
+
+
+def _crear_tabla_alertas_pdf(seccion: dict, ancho_disponible: float, estilos: dict):
+    estilo_celda = ParagraphStyle(
+        "AlertInventoryCell",
+        parent=estilos["BodyText"],
+        fontSize=6,
+        leading=7,
+        alignment=TA_CENTER,
+    )
+    estilo_encabezado = ParagraphStyle(
+        "AlertInventoryHeader",
+        parent=estilo_celda,
+        fontName="Helvetica-Bold",
+        fontSize=5.5,
+        leading=6.5,
+    )
+    columnas = seccion["columnas"]
+    filas = seccion["filas"]
+    encabezados = [
+        Paragraph("Código", estilo_encabezado),
+        Paragraph("Color", estilo_encabezado),
+    ]
+    for columna in columnas:
+        encabezados.append(
+            Paragraph(f"<b>{escape(str(columna['talla']))}</b>", estilo_encabezado)
+        )
+    encabezados.append(Paragraph("Total", estilo_encabezado))
+
+    datos_tabla = [encabezados]
+    for fila in filas:
+        codigo = escape(str(fila["codigo"]))
+        if fila["descripcion"]:
+            codigo += f"<br/>{escape(str(fila['descripcion']))}"
+        datos_tabla.append(
+            [
+                Paragraph(codigo, estilo_celda),
+                Paragraph(escape(str(fila["color"])), estilo_celda),
+                *[
+                    "" if cantidad is None else str(cantidad)
+                    for cantidad in fila["cantidades"]
+                ],
+                str(fila["total"]),
+            ]
+        )
+    datos_tabla.append(
+        [
+            Paragraph("<b>Totales</b>", estilo_celda),
+            "",
+            *map(str, seccion["totales_columnas"]),
+            str(seccion["total"]),
+        ]
+    )
+
+    anchos_fijos = [35 * mm, 28 * mm]
+    ancho_total = 18 * mm
+    ancho_talla = max(
+        3 * mm,
+        (ancho_disponible - sum(anchos_fijos) - ancho_total)
+        / max(len(columnas), 1),
+    )
+    tabla = Table(
+        datos_tabla,
+        colWidths=[
+            *anchos_fijos,
+            *([ancho_talla] * len(columnas)),
+            ancho_total,
+        ],
+        repeatRows=1,
+        hAlign="LEFT",
+    )
+    estilos_tabla = [
+        ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#d9e2f3")),
+        ("TEXTCOLOR", (0, 0), (-1, 0), colors.HexColor("#1f2937")),
+        ("FONTNAME", (0, 0), (-1, 0), "Helvetica-Bold"),
+        ("FONTSIZE", (0, 0), (-1, 0), 6),
+        ("ALIGN", (0, 0), (-1, -1), "CENTER"),
+        ("ALIGN", (0, 0), (1, -1), "LEFT"),
+        ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+        ("GRID", (0, 0), (-1, -1), 0.35, colors.HexColor("#7f8c9a")),
+        ("ROWBACKGROUNDS", (0, 1), (-1, -2), [
+            colors.white, colors.HexColor("#f3f6fa")
+        ]),
+        ("BACKGROUND", (0, -1), (-1, -1), colors.HexColor("#d9e2f3")),
+        ("FONTNAME", (0, -1), (-1, -1), "Helvetica-Bold"),
+        ("LEFTPADDING", (0, 0), (-1, -1), 2),
+        ("RIGHTPADDING", (0, 0), (-1, -1), 2),
+        ("TOPPADDING", (0, 0), (-1, -1), 3),
+        ("BOTTOMPADDING", (0, 0), (-1, -1), 3),
+    ]
+    for fila_indice, fila in enumerate(filas, start=1):
+        for columna_indice, cantidad in enumerate(fila["cantidades"], start=2):
+            if cantidad is not None:
+                fondo, texto = _colores_existencia(cantidad)
+                estilos_tabla.extend(
+                    [
+                        ("BACKGROUND", (columna_indice, fila_indice),
+                         (columna_indice, fila_indice), fondo),
+                        ("TEXTCOLOR", (columna_indice, fila_indice),
+                         (columna_indice, fila_indice), texto),
+                        ("FONTNAME", (columna_indice, fila_indice),
+                         (columna_indice, fila_indice), "Helvetica-Bold"),
+                    ]
+                )
+    tabla.setStyle(TableStyle(estilos_tabla))
+    return tabla
+
+
+def crear_pdf_reporte_alertas_inventario(
+    secciones: list[dict],
+    bodega: str,
+    filtros: list[str],
+) -> bytes:
+    buffer = BytesIO()
+    margen = 10 * mm
+    ancho_pagina, _ = landscape(A3)
+    documento = SimpleDocTemplate(
+        buffer,
+        pagesize=landscape(A3),
+        rightMargin=margen,
+        leftMargin=margen,
+        topMargin=10 * mm,
+        bottomMargin=10 * mm,
+        title="Existencias bajas o agotadas",
+    )
+    estilos = getSampleStyleSheet()
+    estilo_titulo = ParagraphStyle(
+        "AlertInventoryTitle",
+        parent=estilos["Title"],
+        alignment=TA_CENTER,
+        fontSize=15,
+        leading=18,
+        spaceAfter=6,
+    )
+    estilo_empresa = ParagraphStyle(
+        "AlertInventoryCompany",
+        parent=estilos["Heading2"],
+        fontSize=10,
+        leading=12,
+        spaceBefore=8,
+        spaceAfter=4,
+    )
+    estilo_rangos = ParagraphStyle(
+        "AlertInventoryRanges",
+        parent=estilos["Heading3"],
+        fontSize=8,
+        leading=10,
+        spaceBefore=4,
+        spaceAfter=3,
+    )
+
+    contenido = [
+        Paragraph("EXISTENCIAS BAJAS O AGOTADAS", estilo_titulo),
+        Paragraph(escape(f"Bodega: {bodega}"), estilos["Normal"]),
+    ]
+    if filtros:
+        contenido.append(
+            Paragraph(escape(" | ".join(filtros)), estilos["Normal"])
+        )
+    contenido.append(Spacer(1, 6))
+
+    if not secciones:
+        contenido.append(
+            Paragraph("No se encontraron productos para los filtros seleccionados.",
+                      estilos["Normal"])
+        )
+    else:
+        ancho_disponible = ancho_pagina - 2 * margen
+        for seccion in secciones:
+            contenido.append(
+                Paragraph(escape(str(seccion["empresa"])), estilo_empresa)
+            )
+            for grupo in seccion["grupos_rangos"]:
+                contenido.append(
+                    Paragraph(
+                        f"Rangos: {escape(str(grupo['rango_titulo']))}",
+                        estilo_rangos,
+                    )
+                )
+                contenido.append(
+                    _crear_tabla_alertas_pdf(grupo, ancho_disponible, estilos)
+                )
+                contenido.append(Spacer(1, 6))
+        total_general = sum(seccion["total"] for seccion in secciones)
+        contenido.append(
+            Paragraph(f"<b>Total general: {total_general} pares</b>", estilos["Normal"])
+        )
+        contenido.append(Spacer(1, 6))
+        contenido.append(
+            Paragraph(
+                "Existencia: 0 agotado · 1 queda un par · 2–3 baja · "
+                "4 o más suficiente. Celdas vacías: combinación no aplicable.",
+                estilos["Normal"],
+            )
+        )
 
     documento.build(contenido)
     return buffer.getvalue()
