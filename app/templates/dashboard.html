@@ -63,12 +63,21 @@
             <ul class="mb-0">
                 {% for item in existencias_bajas %}
                 <li>
-                    {{ item[0] }} · {{ item[1] }} ·Color {{ item[3] or "Sin color" }} ·
-                     Bodega {{ item[2] }} · Cantidad {{ item[4] }}
+                    {{ item[0] }} · Código {{ item[1] }} · Número
+                    {% if item[3] == item[4] %}{{ item[3] }}{% else %}{{ item[3] }}–{{ item[4] }}{% endif %}
+                    · Color {{ item[5] or "Sin color" }} · Bodega {{ item[2] }} ·
+                    Cantidad {{ item[6] }}
                 </li>
                 {% endfor %}
             </ul>
-            {% if es_admin %}<a class="alert-link" href="/inventario">Administrar inventario</a>{% endif %}
+            <a class="alert-link d-inline-block mt-2" href="/inventario/alertas">
+                Ver detalle de productos con 1 par o sin existencia
+            </a>
+        </div>
+        {% endif %}
+        {% if not existencias_bajas %}
+        <div class="mb-4">
+            <a href="/inventario/alertas">Consultar productos con 1 par o sin existencia</a>
         </div>
         {% endif %}
 
