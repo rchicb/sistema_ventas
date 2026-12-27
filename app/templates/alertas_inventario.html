@@ -220,9 +220,9 @@
             const numeros = [...rangosDisponibles.values()].sort((a, b) => {
                 const [categoriaA, inicioA, finA] = a.valor.split("|");
                 const [categoriaB, inicioB, finB] = b.valor.split("|");
-                return categoriaA.localeCompare(categoriaB)
-                    || Number(inicioA) - Number(inicioB)
-                    || Number(finA) - Number(finB);
+                return Number(inicioA) - Number(inicioB)
+                    || Number(finA) - Number(finB)
+                    || categoriaA.localeCompare(categoriaB);
             });
             const colores = [...new Set(opciones.map(item => item.color))]
                 .sort((a, b) => a.localeCompare(b));

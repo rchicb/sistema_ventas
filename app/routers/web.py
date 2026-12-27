@@ -409,7 +409,8 @@ def _cargar_existencias_alertas(base_repo, sucursal_id):
               LOWER(BTRIM(c.name)) = 'rebajado'
               AND LOWER(BTRIM(p.code)) = 'rebajado'
           )
-        ORDER BY c.name, p.code, bp.size_label, colors.name
+        ORDER BY c.name, p.code, s.start_number, s.end_number,
+                 bp.size_label, colors.name
         """,
         fetch=True,
     ) or []
@@ -544,11 +545,11 @@ def _construir_matriz_existencias_alertas(detalles, alertas, filtros_numero):
     claves_columnas_ordenadas = sorted(
         claves_columnas,
         key=lambda clave: (
-            str(clave[0]).casefold(),
             clave[1],
             clave[2],
             clave[3],
             clave[4],
+            str(clave[0]).casefold(),
         ),
     )
     columnas = [
@@ -645,9 +646,9 @@ def _separar_matriz_alertas_por_empresa(columnas, filas):
                 sorted(
                     rangos,
                     key=lambda rango: (
-                        str(rango[0]).casefold(),
                         Decimal(rango[1]),
                         Decimal(rango[2]),
+                        str(rango[0]).casefold(),
                     ),
                 )
             )
@@ -658,7 +659,7 @@ def _separar_matriz_alertas_por_empresa(columnas, filas):
         firmas_rangos = sorted(
             set(rangos_por_producto.values()),
             key=lambda firma: tuple(
-                (str(rango[0]).casefold(), Decimal(rango[1]), Decimal(rango[2]))
+                (Decimal(rango[1]), Decimal(rango[2]), str(rango[0]).casefold())
                 for rango in firma
             ),
         )
@@ -1272,7 +1273,7 @@ def mostrar_inventario(
         JOIN products p ON p.id = bp.product_id
         JOIN sizes s ON s.label = bp.size_label
         WHERE bp.state_id = 1 AND p.state_id = 1 AND s.state_id = 1
-        ORDER BY bp.product_id, bp.size_label
+        ORDER BY bp.product_id, s.start_number, s.end_number, bp.size_label
         """,
         fetch=True,
     ) or []
@@ -1358,7 +1359,8 @@ def mostrar_inventario(
         LEFT JOIN product_colors pc ON pc.product_id = p.id
         LEFT JOIN colors ON colors.id = pc.color_id
         WHERE {" AND ".join(condiciones)}
-        ORDER BY c.name, p.code, bp.size_label, colors.name
+        ORDER BY c.name, p.code, s.start_number, s.end_number,
+                 bp.size_label, colors.name
         """,
         tuple(parametros),
         fetch=True,
@@ -1544,7 +1546,8 @@ def mostrar_asignacion_muestras(
         LEFT JOIN colors ON colors.id = pc.color_id
         WHERE bp.state_id = 1 AND p.state_id = 1
           AND c.state_id = 1 AND s.state_id = 1
-        ORDER BY c.name, p.code, bp.size_label, colors.name
+        ORDER BY c.name, p.code, s.start_number, s.end_number,
+                 bp.size_label, colors.name
         """,
         fetch=True,
     ) or []
