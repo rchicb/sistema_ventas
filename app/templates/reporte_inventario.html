@@ -30,7 +30,7 @@
                 <div>
                     <h5 class="mb-1">Reporte de inventario</h5>
                     <small class="text-muted">
-                        Existencias organizadas por empresa, código y talla.
+                        Tablas por empresa y grupo de rangos, con tallas ordenadas numéricamente.
                     </small>
                 </div>
                 <a class="btn btn-outline-secondary" href="/inventario">Volver al inventario</a>
@@ -111,33 +111,32 @@
         <section class="card shadow-sm mb-4">
             <div class="card-header bg-white">
                 <strong>{{ seccion.empresa }}</strong>
-                <span class="text-muted">
-                    · Rango {{ seccion.rango_nombre }} ({{ seccion.rango }})
-                </span>
             </div>
-            <div class="card-body p-2">
+            {% for grupo in seccion.grupos_rangos %}
+            <div class="card-body p-2 {% if not loop.first %}border-top{% endif %}">
+                <h6 class="text-muted px-2">Rangos: {{ grupo.rango_titulo }}</h6>
                 <div class="table-responsive">
                     <table class="table table-bordered table-sm align-middle inventory-report-table mb-0">
                         <thead class="table-light">
                             <tr>
                                 <th>Código</th>
                                 <th>Color</th>
-                                {% if seccion.incluye_sin_talla %}
+                                {% if grupo.incluye_sin_talla %}
                                 <th>Sin talla</th>
                                 {% endif %}
-                                {% for talla in seccion.tallas %}
+                                {% for talla in grupo.tallas %}
                                 <th>{{ talla }}</th>
                                 {% endfor %}
                                 <th>Total</th>
                             </tr>
                         </thead>
                         <tbody>
-                            {% for producto in seccion.productos %}
+                            {% for producto in grupo.productos %}
                             <tr>
                                 <td>{{ producto.codigo }}</td>
                                 <td>{{ producto.color }}</td>
                                 {% for cantidad in producto.cantidades %}
-                                {% if seccion.incluye_sin_talla or not loop.first %}
+                                {% if grupo.incluye_sin_talla or not loop.first %}
                                 <td>{% if cantidad is not none %}
                                 {% if cantidad > 1 and cantidad <= 3 %} 
                                     <span class="badge bg-primary">{{ cantidad }}</span>
@@ -156,18 +155,19 @@
                         <tfoot class="table-light fw-bold">
                             <tr>
                                 <td colspan="2">Totales</td>
-                                {% if seccion.incluye_sin_talla %}
-                                <td>{{ seccion.totales_cantidades[0] }}</td>
+                                {% if grupo.incluye_sin_talla %}
+                                <td>{{ grupo.totales_cantidades[0] }}</td>
                                 {% endif %}
-                                {% for cantidad in seccion.totales_cantidades[1:] %}
+                                {% for cantidad in grupo.totales_cantidades[1:] %}
                                 <td>{{ cantidad }}</td>
                                 {% endfor %}
-                                <td>{{ seccion.total }}</td>
+                                <td>{{ grupo.total }}</td>
                             </tr>
                         </tfoot>
                     </table>
                 </div>
             </div>
+            {% endfor %}
         </section>
         {% else %}
         <div class="alert alert-info">
