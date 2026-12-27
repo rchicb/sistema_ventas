@@ -4,7 +4,7 @@ from xml.sax.saxutils import escape
 
 from reportlab.lib import colors
 from reportlab.lib.enums import TA_CENTER
-from reportlab.lib.pagesizes import A3, A4, landscape
+from reportlab.lib.pagesizes import A3, landscape
 from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
 from reportlab.lib.units import mm
 from reportlab.pdfbase.pdfmetrics import stringWidth
@@ -38,6 +38,159 @@ def _colores_existencia(cantidad: int):
     if cantidad == 1:
         return colors.HexColor("#ffc107"), colors.HexColor("#212529")
     return colors.HexColor("#dc3545"), colors.white
+
+
+def _consolidar_secciones_inventario(secciones: dict, rangos_por_producto: dict) -> list[dict]:
+    grupos = {}
+    for seccion in secciones.values():
+        clave_rango = (
+            seccion["rango_nombre"],
+            seccion["rango_inicio"],
+            seccion["rango_fin"],
+        )
+        for producto in seccion["productos"]:
+            firma_rangos = rangos_por_producto[producto["producto_id"]]
+            clave_grupo = (seccion["empresa_id"], firma_rangos)
+            grupo = grupos.setdefault(
+                clave_grupo,
+                {
+                    "empresa_id": seccion["empresa_id"],
+                    "empresa": seccion["empresa"],
+                    "firma_rangos": firma_rangos,
+                    "incluye_sin_talla": False,
+                    "productos": {},
+                },
+            )
+            grupo["incluye_sin_talla"] |= seccion["incluye_sin_talla"]
+            clave_producto_color = (producto["producto_id"], producto["color_id"])
+            fila = grupo["productos"].setdefault(
+                clave_producto_color,
+                {
+                    "codigo": producto["codigo"],
+                    "color": producto["color"],
+                    "cantidades_por_rango": {},
+                },
+            )
+            fila["cantidades_por_rango"][clave_rango] = producto["cantidades"]
+
+    grupos_por_empresa = {}
+    for grupo in grupos.values():
+        columnas = []
+        for rango_nombre, inicio, fin in grupo["firma_rangos"]:
+            for indice, (talla_inicio, talla_fin) in enumerate(
+                inventory_size_buckets(inicio, fin)
+            ):
+                etiqueta = (
+                    _formatear_numero(talla_inicio)
+                    if talla_inicio == talla_fin
+                    else (
+                        f"{_formatear_numero(talla_inicio)}–"
+                        f"{_formatear_numero(talla_fin)}"
+                    )
+                )
+                columnas.append(
+                    (
+                        rango_nombre,
+                        inicio,
+                        fin,
+                        talla_inicio,
+                        talla_fin,
+                        indice,
+                        etiqueta,
+                    )
+                )
+        columnas.sort(
+            key=lambda columna: (
+                columna[3],
+                columna[4],
+                columna[1],
+                columna[2],
+                columna[0].casefold(),
+            )
+        )
+
+        productos = []
+        for fila in sorted(
+            grupo["productos"].values(),
+            key=lambda item: (item["codigo"].casefold(), item["color"].casefold()),
+        ):
+            cantidades_sin_talla = [
+                cantidades[0]
+                for cantidades in fila["cantidades_por_rango"].values()
+                if cantidades[0] is not None
+            ]
+            cantidad_sin_talla = (
+                sum(cantidades_sin_talla) if cantidades_sin_talla else None
+            )
+            cantidades_tallas = []
+            for rango_nombre, inicio, fin, _, _, indice, _ in columnas:
+                cantidades_rango = fila["cantidades_por_rango"].get(
+                    (rango_nombre, inicio, fin)
+                )
+                cantidades_tallas.append(
+                    cantidades_rango[indice + 1]
+                    if cantidades_rango is not None else None
+                )
+            cantidades = [cantidad_sin_talla, *cantidades_tallas]
+            productos.append(
+                {
+                    "codigo": fila["codigo"],
+                    "color": fila["color"],
+                    "cantidades": cantidades,
+                    "total": sum(
+                        cantidad for cantidad in cantidades if cantidad is not None
+                    ),
+                }
+            )
+
+        totales_cantidades = [
+            sum(
+                producto["cantidades"][indice]
+                for producto in productos
+                if producto["cantidades"][indice] is not None
+            )
+            for indice in range(len(columnas) + 1)
+        ]
+        grupo_resultado = {
+            "rango_titulo": ", ".join(
+                f"{nombre} "
+                f"({_formatear_numero(inicio)}–{_formatear_numero(fin)})"
+                for nombre, inicio, fin in grupo["firma_rangos"]
+            ),
+            "incluye_sin_talla": grupo["incluye_sin_talla"],
+            "tallas": [columna[6] for columna in columnas],
+            "productos": productos,
+            "totales_cantidades": totales_cantidades,
+            "total": sum(producto["total"] for producto in productos),
+        }
+        empresa = grupos_por_empresa.setdefault(
+            grupo["empresa_id"],
+            {"empresa": grupo["empresa"], "grupos_rangos": []},
+        )
+        empresa["grupos_rangos"].append((grupo["firma_rangos"], grupo_resultado))
+
+    resultado = []
+    for empresa in sorted(
+        grupos_por_empresa.values(), key=lambda item: item["empresa"].casefold()
+    ):
+        grupos_empresa = [
+            grupo
+            for _, grupo in sorted(
+                empresa["grupos_rangos"],
+                key=lambda item: tuple(
+                    (rango[1], rango[2], rango[0].casefold())
+                    for rango in item[0]
+                ),
+            )
+        ]
+        resultado.append(
+            {
+                "empresa": empresa["empresa"],
+                "grupos_rangos": grupos_empresa,
+                "total": sum(grupo["total"] for grupo in grupos_empresa),
+            }
+        )
+    return resultado
 
 
 class _InsigniaExistencia(Flowable):
@@ -86,7 +239,7 @@ def construir_matriz_inventario(
 
     productos = base_repo.execute_query(
         f"""
-        SELECT bp.id, c.id, c.name, p.code, bp.size_label,
+        SELECT bp.id, p.id, c.id, c.name, p.code, bp.size_label,
                s.start_number, s.end_number, colors.id, colors.name
         FROM base_price bp
         JOIN products p ON p.id = bp.product_id
@@ -95,13 +248,24 @@ def construir_matriz_inventario(
         LEFT JOIN product_colors pc ON pc.product_id = p.id
         LEFT JOIN colors ON colors.id = pc.color_id
         WHERE {" AND ".join(condiciones)}
-        ORDER BY c.name, bp.size_label, p.code, colors.name
+        ORDER BY c.name, s.start_number, s.end_number, p.code, colors.name
         """,
         tuple(parametros),
         fetch=True,
     ) or []
     if not productos:
         return []
+
+    rangos_por_producto = {}
+    for producto in productos:
+        _, producto_id, _, _, _, rango, inicio, fin, _, _ = producto
+        rangos_por_producto.setdefault(producto_id, set()).add((rango, inicio, fin))
+    rangos_por_producto = {
+        producto_id: tuple(
+            sorted(rangos, key=lambda rango: (rango[1], rango[2], rango[0].casefold()))
+        )
+        for producto_id, rangos in rangos_por_producto.items()
+    }
 
     base_price_ids = list({producto[0] for producto in productos})
     bodega_ids = [bodega_id] if isinstance(bodega_id, int) else bodega_id
@@ -128,7 +292,7 @@ def construir_matriz_inventario(
             existencias_por_talla[(base_price_id, color_id, inicio, fin)] = cantidad
     secciones = {}
     for (
-        base_price_id, empresa_id_fila, empresa, codigo_producto, rango,
+        base_price_id, producto_id, empresa_id_fila, empresa, codigo_producto, rango,
         inicio, fin, color_id, color,
     ) in productos:
         tallas = inventory_size_buckets(inicio, fin)
@@ -136,8 +300,11 @@ def construir_matriz_inventario(
         seccion = secciones.setdefault(
             key_seccion,
             {
+                "empresa_id": empresa_id_fila,
                 "empresa": empresa,
                 "rango_nombre": rango,
+                "rango_inicio": inicio,
+                "rango_fin": fin,
                 "rango": f"{_formatear_numero(inicio)}–{_formatear_numero(fin)}",
                 "tallas": [
                     (
@@ -178,6 +345,8 @@ def construir_matriz_inventario(
 
         seccion["productos"].append(
             {
+                "producto_id": producto_id,
+                "color_id": color_id,
                 "codigo": codigo_producto,
                 "color": color or "Sin color",
                 "cantidades": cantidades_visibles,
@@ -208,14 +377,7 @@ def construir_matriz_inventario(
         seccion["total"] = sum(
             producto["total"] for producto in seccion["productos"]
         )
-    return sorted(
-        resultado,
-        key=lambda seccion: (
-            seccion["empresa"].casefold(),
-            seccion["rango_nombre"],
-            seccion["rango"],
-        ),
-    )
+    return _consolidar_secciones_inventario(secciones, rangos_por_producto)
 
 
 def crear_pdf_reporte_inventario(
@@ -229,7 +391,7 @@ def crear_pdf_reporte_inventario(
     margen = 14 * mm
     documento = SimpleDocTemplate(
         buffer,
-        pagesize=landscape(A4),
+        pagesize=landscape(A3),
         rightMargin=margen,
         leftMargin=margen,
         topMargin=14 * mm,
@@ -279,79 +441,81 @@ def crear_pdf_reporte_inventario(
                       estilos["Normal"])
         )
     else:
-        ancho_disponible = landscape(A4)[0] - 2 * margen
+        ancho_disponible = landscape(A3)[0] - 2 * margen
         for seccion in secciones:
-            encabezado = (
-                f"{escape(seccion['empresa'])} - "
-                f"Rango {escape(seccion['rango_nombre'])} "
-                f"({escape(seccion['rango'])})"
-            )
-            contenido.append(Paragraph(encabezado, estilo_seccion))
-            encabezados = ["Código", "Color"]
-            if seccion["incluye_sin_talla"]:
-                encabezados.append("Sin talla")
-            encabezados.extend(seccion["tallas"])
-            encabezados.append("Total")
-            tabla_datos = [encabezados]
-            for producto in seccion["productos"]:
-                cantidades = [
-                    "" if cantidad is None else _InsigniaExistencia(cantidad)
-                    for cantidad in producto["cantidades"]
-                ]
-                if not seccion["incluye_sin_talla"]:
-                    cantidades = cantidades[1:]
+            contenido.append(Paragraph(escape(seccion["empresa"]), estilo_seccion))
+            for grupo in seccion["grupos_rangos"]:
+                contenido.append(
+                    Paragraph(
+                        f"Rangos: {escape(grupo['rango_titulo'])}",
+                        estilos["Heading4"],
+                    )
+                )
+                encabezados = ["Código", "Color"]
+                if grupo["incluye_sin_talla"]:
+                    encabezados.append("Sin talla")
+                encabezados.extend(grupo["tallas"])
+                encabezados.append("Total")
+                tabla_datos = [encabezados]
+                for producto in grupo["productos"]:
+                    cantidades = [
+                        "" if cantidad is None else _InsigniaExistencia(cantidad)
+                        for cantidad in producto["cantidades"]
+                    ]
+                    if not grupo["incluye_sin_talla"]:
+                        cantidades = cantidades[1:]
+                    tabla_datos.append(
+                        [
+                            Paragraph(escape(str(producto["codigo"])), estilo_celda),
+                            Paragraph(escape(str(producto["color"])), estilo_celda),
+                            *cantidades,
+                            str(producto["total"]),
+                        ]
+                    )
+                totales_cantidades = grupo["totales_cantidades"]
+                if not grupo["incluye_sin_talla"]:
+                    totales_cantidades = totales_cantidades[1:]
                 tabla_datos.append(
-                    [
-                        Paragraph(escape(str(producto["codigo"])), estilo_celda),
-                        Paragraph(escape(str(producto["color"])), estilo_celda),
-                        *cantidades,
-                        str(producto["total"]),
-                    ]
+                    ["Totales", "", *map(str, totales_cantidades), str(grupo["total"])]
                 )
-            totales_cantidades = seccion["totales_cantidades"]
-            if not seccion["incluye_sin_talla"]:
-                totales_cantidades = totales_cantidades[1:]
-            tabla_datos.append(
-                ["Totales", "", *map(str, totales_cantidades), str(seccion["total"])]
-            )
-            ancho_fijos = [75, 75]
-            if seccion["incluye_sin_talla"]:
-                ancho_fijos.append(55)
-            ancho_total = 48
-            ancho_talla = (
-                ancho_disponible - sum(ancho_fijos) - ancho_total
-            ) / max(len(seccion["tallas"]), 1)
-            tabla = Table(
-                tabla_datos,
-                colWidths=[*ancho_fijos]
-                + [ancho_talla] * len(seccion["tallas"])
-                + [ancho_total],
-                repeatRows=1,
-                hAlign="LEFT",
-            )
-            tabla.setStyle(
-                TableStyle(
-                    [
-                        ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#d9e2f3")),
-                        ("TEXTCOLOR", (0, 0), (-1, 0), colors.HexColor("#1f2937")),
-                        ("FONTNAME", (0, 0), (-1, 0), "Helvetica-Bold"),
-                        ("FONTSIZE", (0, 0), (-1, 0), 7),
-                        ("ALIGN", (2, 0), (-1, -1), "CENTER"),
-                        ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
-                        ("GRID", (0, 0), (-1, -1), 0.4, colors.HexColor("#7f8c9a")),
-                        ("ROWBACKGROUNDS", (0, 1), (-1, -1), [
-                            colors.white, colors.HexColor("#f3f6fa")
-                        ]),
-                        ("LEFTPADDING", (0, 0), (-1, -1), 4),
-                        ("RIGHTPADDING", (0, 0), (-1, -1), 4),
-                        ("TOPPADDING", (0, 0), (-1, -1), 3),
-                        ("BOTTOMPADDING", (0, 0), (-1, -1), 3),
-                        ("BACKGROUND", (0, -1), (-1, -1), colors.HexColor("#d9e2f3")),
-                        ("FONTNAME", (0, -1), (-1, -1), "Helvetica-Bold"),
-                    ]
+                ancho_fijos = [75, 75]
+                if grupo["incluye_sin_talla"]:
+                    ancho_fijos.append(55)
+                ancho_total = 48
+                ancho_talla = (
+                    ancho_disponible - sum(ancho_fijos) - ancho_total
+                ) / max(len(grupo["tallas"]), 1)
+                tabla = Table(
+                    tabla_datos,
+                    colWidths=[*ancho_fijos]
+                    + [ancho_talla] * len(grupo["tallas"])
+                    + [ancho_total],
+                    repeatRows=1,
+                    hAlign="LEFT",
                 )
-            )
-            contenido.extend([tabla, Spacer(1, 8)])
+                tabla.setStyle(
+                    TableStyle(
+                        [
+                            ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#d9e2f3")),
+                            ("TEXTCOLOR", (0, 0), (-1, 0), colors.HexColor("#1f2937")),
+                            ("FONTNAME", (0, 0), (-1, 0), "Helvetica-Bold"),
+                            ("FONTSIZE", (0, 0), (-1, 0), 7),
+                            ("ALIGN", (2, 0), (-1, -1), "CENTER"),
+                            ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+                            ("GRID", (0, 0), (-1, -1), 0.4, colors.HexColor("#7f8c9a")),
+                            ("ROWBACKGROUNDS", (0, 1), (-1, -1), [
+                                colors.white, colors.HexColor("#f3f6fa")
+                            ]),
+                            ("LEFTPADDING", (0, 0), (-1, -1), 4),
+                            ("RIGHTPADDING", (0, 0), (-1, -1), 4),
+                            ("TOPPADDING", (0, 0), (-1, -1), 3),
+                            ("BOTTOMPADDING", (0, 0), (-1, -1), 3),
+                            ("BACKGROUND", (0, -1), (-1, -1), colors.HexColor("#d9e2f3")),
+                            ("FONTNAME", (0, -1), (-1, -1), "Helvetica-Bold"),
+                        ]
+                    )
+                )
+                contenido.extend([tabla, Spacer(1, 8)])
     total_general = sum(seccion["total"] for seccion in secciones)
     contenido.append(
         Paragraph(
