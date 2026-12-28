@@ -472,6 +472,43 @@ def init_db():
                 cursor.execute(command)
 
             cursor.execute(
+                "SELECT pg_advisory_xact_lock(hashtext(%s))",
+                ("daily_expense_category_check_v1",),
+            )
+            cursor.execute(
+                "SELECT 1 FROM app_data_migrations WHERE version = %s",
+                ("daily_expense_category_check_v1",),
+            )
+            if not cursor.fetchone():
+                cursor.execute(
+                    """
+                    ALTER TABLE daily_expenses
+                    DROP CONSTRAINT IF EXISTS daily_expenses_category_check
+                    """
+                )
+                cursor.execute(
+                    """
+                    ALTER TABLE daily_expenses
+                    ADD CONSTRAINT daily_expenses_category_check
+                    CHECK (
+                        category IN (
+                            'Comida', 'Refacciones', 'Tortillas', 'Frescos',
+                            'Desayuno', 'Almuerzo', 'Pan', 'Pago Bodega',
+                            'Pago Puestos', 'Otros gastos varios'
+                        )
+                    )
+                    """
+                )
+                cursor.execute(
+                    """
+                    INSERT INTO app_data_migrations (version)
+                    VALUES (%s)
+                    ON CONFLICT (version) DO NOTHING
+                    """,
+                    ("daily_expense_category_check_v1",),
+                )
+
+            cursor.execute(
                 """
                 INSERT INTO states (id, name, module, description)
                 VALUES (%s, %s, %s, %s)
