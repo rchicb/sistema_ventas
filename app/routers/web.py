@@ -87,6 +87,18 @@ def url_inventario(
     return f"/inventario?{urlencode(filtros)}" if filtros else "/inventario"
 
 
+def _cargar_sucursales_venta(base_repo):
+    return base_repo.execute_query(
+        """
+        SELECT id, code, description
+        FROM branches
+        WHERE branch_type = 'venta' AND state_id = 1
+        ORDER BY code
+        """,
+        fetch=True,
+    ) or []
+
+
 def _resolver_periodo_reporte(fecha, mes, fecha_inicio, fecha_fin):
     if bool(fecha_inicio) != bool(fecha_fin):
         raise HTTPException(
@@ -140,6 +152,7 @@ def dashboard(
     todos: bool = False,
     vendedor_id: int = None,
     historial_vendedor_id: int = None,
+    historial_sucursal_id: int = None,
     estado_pago: str = "",
     pago_vendedor_id: int = None,
     filtro_aplicado: bool = False,
@@ -153,6 +166,13 @@ def dashboard(
         fecha = fecha_actual_guatemala().isoformat()
 
     es_admin = usuario["role"] == "admin"
+    sucursales_venta = _cargar_sucursales_venta(base_repo)
+    if historial_sucursal_id is not None and not any(
+        sucursal[0] == historial_sucursal_id for sucursal in sucursales_venta
+    ):
+        raise HTTPException(
+            status_code=400, detail="La sucursal de venta seleccionada no es válida."
+        )
     existencias_bajas = base_repo.execute_query(
         """
         SELECT c.name, p.code, branch.description,
@@ -207,13 +227,14 @@ def dashboard(
         utilidad_antes_gastos,
     ) = procesar_reporte_ventas(raw_ventas)
 
-    if historial_vendedor_id is not None or estado_pago:
+    if historial_vendedor_id is not None or historial_sucursal_id is not None or estado_pago:
         historial_raw_ventas = venta_repo.obtener_reporte_ganancias(
             inicio_periodo,
             fin_periodo,
             vendedor_id,
             historial_vendedor_id,
             estado_pago or None,
+            sucursal_venta_id=historial_sucursal_id,
         ) or []
         ventas_ids_historial = {venta[0] for venta in historial_raw_ventas}
         ventas_procesadas = [
@@ -339,6 +360,8 @@ def dashboard(
         filtro_todos=todos,
         vendedor_seleccionado=vendedor_id,
         historial_vendedor_seleccionado=historial_vendedor_id,
+        sucursales_venta=sucursales_venta,
+        historial_sucursal_seleccionada=historial_sucursal_id,
         estado_pago_seleccionado=estado_pago,
         filtro_aplicado=filtro_aplicado,
         administradores=administradores,
@@ -917,11 +940,13 @@ def filtrar_historial_ventas(
     todos: bool = False,
     vendedor_id: int = None,
     historial_vendedor_id: int = None,
+    historial_sucursal_id: int = None,
     estado_pago: str = "",
     historial_fecha_inicio: str = "",
     historial_fecha_fin: str = "",
     busqueda: str = "",
     venta_repo: SalesRepositoryPort = Depends(get_venta_repo),
+    base_repo: CatalogRepositoryPort = Depends(get_catalog_repo),
     usuario=Depends(usuario_actual),
 ):
     es_admin = usuario["role"] == "admin"
@@ -941,6 +966,13 @@ def filtrar_historial_ventas(
     if estado_pago not in ("", "pagado", "parcial", "pendiente"):
         raise HTTPException(
             status_code=400, detail="El estado de pago seleccionado no es válido."
+        )
+    sucursales_venta = _cargar_sucursales_venta(base_repo)
+    if historial_sucursal_id is not None and not any(
+        sucursal[0] == historial_sucursal_id for sucursal in sucursales_venta
+    ):
+        raise HTTPException(
+            status_code=400, detail="La sucursal de venta seleccionada no es válida."
         )
     inicio_periodo, fin_periodo = _resolver_periodo_reporte(
         fecha, mes, fecha_inicio, fecha_fin
@@ -980,6 +1012,7 @@ def filtrar_historial_ventas(
             historial_vendedor_id,
             estado_pago or None,
             busqueda.strip() or None,
+            sucursal_venta_id=historial_sucursal_id,
         ) or []
 
     ventas_procesadas, _, _, _ = procesar_reporte_ventas(raw_ventas)

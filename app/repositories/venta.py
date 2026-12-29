@@ -274,6 +274,7 @@ class VentaRepository(BaseRepository):
         vendedor_historial_id=None,
         estado_pago=None,
         busqueda=None,
+        sucursal_venta_id=None,
     ):
         conditions = []
         params = []
@@ -295,6 +296,9 @@ class VentaRepository(BaseRepository):
                 "WHERE sc.sale_id = s.id AND sc.seller_id = %s)"
             )
             params.append(vendedor_historial_id)
+        if sucursal_venta_id is not None:
+            conditions.append("s.branch_id = %s")
+            params.append(sucursal_venta_id)
         if estado_pago is not None:
             conditions.append(
                 """
@@ -373,9 +377,12 @@ class VentaRepository(BaseRepository):
                 COALESCE(sale_payment_status.paid_sellers, ARRAY[]::varchar[]),
                 COALESCE(commission_sellers.seller_names, ARRAY[seller.name]),
                 s.product_description,
-                s.exclude_from_profit
+                s.exclude_from_profit,
+                branch.code,
+                branch.description
             FROM sales s
             JOIN seller ON s.seller_id = seller.id
+            JOIN branches branch ON branch.id = s.branch_id
             JOIN products p ON s.product_id = p.id
             JOIN companies c ON p.company_id = c.id
             LEFT JOIN base_price bp ON bp.id = s.base_price_id
