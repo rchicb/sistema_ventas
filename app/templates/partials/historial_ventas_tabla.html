@@ -12,6 +12,7 @@
         <td>{{ v.codigo }}</td>
         <td><span class="badge bg-secondary">{{ v.talla }}</span></td>
         <td>{{ v.color or "-" }}</td>
+        <td>{{ v.sucursal_venta }}</td>
         {% if es_admin %}<td>GTQ{{ "%.2f"|format(v.base) }}</td>{% endif %}
         <td class="text-primary fw-bold">GTQ{{ "%.2f"|format(v.vendido) }}</td>
         <td class="text-danger">GTQ{{ "%.2f"|format(v.comision) }}</td>
@@ -43,12 +44,12 @@
         </td>
     </tr>
     {% else %}
-    <tr><td colspan="{{ 11 if es_admin else 8 }}" class="text-center text-muted py-4">No hay ventas para este período.</td></tr>
+    <tr><td colspan="{{ 12 if es_admin else 9 }}" class="text-center text-muted py-4">No hay ventas para este período.</td></tr>
     {% endfor %}
 </tbody>
 <tfoot id="historial-ventas-footer" class="table-light fw-semibold">
     <tr>
-        <td colspan="{{ 6 if es_admin else 4 }}">Totales del filtro · {{ total_ventas_historial }} venta(s)</td>
+        <td colspan="{{ 7 if es_admin else 5 }}">Totales del filtro · {{ total_ventas_historial }} venta(s)</td>
         <td>GTQ{{ "%.2f"|format(total_precio_historial) }}</td>
         <td>
             GTQ{{ "%.2f"|format(total_comision_historial) }}

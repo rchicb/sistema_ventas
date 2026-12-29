@@ -146,6 +146,7 @@ class SalesRepositoryPort(QueryRepository, Protocol):
         vendedor_historial_id: int = None,
         estado_pago: str = None,
         busqueda: str = None,
+        sucursal_venta_id: int = None,
     ) -> Any: ...
 
     def obtener_venta_para_editar(self, venta_id: int) -> Any: ...

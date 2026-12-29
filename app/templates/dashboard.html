@@ -409,6 +409,15 @@
                     </div>
                     {% endif %}
                     <div class="col-12 col-md-3">
+                        <label for="historial_sucursal_id" class="form-label">Sucursal de venta</label>
+                        <select id="historial_sucursal_id" name="historial_sucursal_id" class="form-select">
+                            <option value="">Todas</option>
+                            {% for sucursal in sucursales_venta %}
+                            <option value="{{ sucursal[0] }}" {% if historial_sucursal_seleccionada == sucursal[0] %}selected{% endif %}>{{ sucursal[1] }} - {{ sucursal[2] }}</option>
+                            {% endfor %}
+                        </select>
+                    </div>
+                    <div class="col-12 col-md-3">
                         <label for="estado_pago" class="form-label">Estado de pago</label>
                         <select id="estado_pago" name="estado_pago" class="form-select">
                             <option value="">Todos</option>
@@ -441,7 +450,7 @@
             <div class="table-responsive">
                 <table class="table table-hover mb-0">
                     <thead class="table-light">
-                        <tr><th>Fecha</th>{% if es_admin %}<th>Vendedor(es)</th>{% endif %}<th>Código</th><th>Talla</th><th>Color</th>{% if es_admin %}<th>Costo Base</th>{% endif %}<th>Precio Venta</th><th>Comisión total</th><th>Estado de pago</th>{% if es_admin %}<th>Utilidad Neta</th>{% endif %}<th>Acciones</th></tr>
+                        <tr><th>Fecha</th>{% if es_admin %}<th>Vendedor(es)</th>{% endif %}<th>Código</th><th>Talla</th><th>Color</th><th>Puesto</th>{% if es_admin %}<th>Costo Base</th>{% endif %}<th>Precio Venta</th><th>Comisión total</th><th>Estado de pago</th>{% if es_admin %}<th>Utilidad Neta</th>{% endif %}<th>Acciones</th></tr>
                     </thead>
                     {% include "partials/historial_ventas_tabla.html" %}
                 </table>
@@ -541,6 +550,7 @@
         });
         const filtrosHistorialVentas = document.getElementById("filtros-historial-ventas");
         const vendedorHistorial = document.getElementById("historial_vendedor_id");
+        const sucursalHistorial = document.getElementById("historial_sucursal_id");
         if (filtrosHistorialVentas) {
             const botonFiltrarHistorial = filtrosHistorialVentas.querySelector(
                 'button[type="submit"]'
@@ -603,6 +613,7 @@
                     document.getElementById("historial_fecha_fin").value = "";
                     document.getElementById("historial_busqueda").value = "";
                     if (vendedorHistorial) vendedorHistorial.selectedIndex = 0;
+                    if (sucursalHistorial) sucursalHistorial.selectedIndex = 0;
                     document.getElementById("estado_pago").selectedIndex = 0;
                     filtrosHistorialVentas.requestSubmit();
                 }
