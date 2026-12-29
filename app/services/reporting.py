@@ -184,6 +184,8 @@ def procesar_reporte_ventas(
             vendedores_asignados,
             descripcion_producto,
             excluir_de_utilidad,
+            sucursal_codigo,
+            sucursal_nombre,
         ) = item
 
         precio_base = float(precio_base)
@@ -232,6 +234,7 @@ def procesar_reporte_ventas(
                 "utilidad": utilidad,
                 "fecha": fecha_venta,
                 "estado_pago": estado_pago,
+                "sucursal_venta": f"{sucursal_codigo}",
             }
         )
 
